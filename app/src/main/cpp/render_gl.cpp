@@ -1565,7 +1565,7 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
                                        game.pz + std::cos(game.heading) * fwdOff)),
                        matRotY(game.heading));
     } else {
-      drvRoot = matMul(matTranslate(v3(game.px - std::cos(game.heading) * 0.36f, drvY + 0.48f,
+      drvRoot = matMul(matTranslate(v3(game.px - std::cos(game.heading) * 0.36f, drvY + 0.28f,
                                        game.pz + std::sin(game.heading) * 0.36f)),
                        matRotY(game.heading));
     }
@@ -1851,6 +1851,88 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
     disc(x + h * 0.5f, y + h * 0.5f, h * 0.5f, cr, cg, cb, ca, 10);
     disc(x + w - h * 0.5f, y + h * 0.5f, h * 0.5f, cr, cg, cb, ca, 10);
   };
+
+  if (hud.fullMap) {
+    const float rZ = hud.fullMapRange;
+    auto worldToHud = [&](float wx, float wz, float* ox, float* oy) {
+      *ox = (wx - hud.fullMapCenterX) / rZ;
+      *oy = -(wz - hud.fullMapCenterZ) / rZ;
+    };
+
+    // Independence Monument marker
+    {
+      float mx, my;
+      worldToHud(0.0f, 0.0f, &mx, &my);
+      if (std::fabs(mx) < ax && std::fabs(my) < 1.0f) {
+        disc(mx, my, 0.032f, 0.98f, 0.58f, 0.12f, 0.98f, 16);
+        const char* lbl = "INDEPENDENCE MONUMENT";
+        float lw = textWidth(lbl, 0.0055f);
+        panel(mx - lw * 0.5f - 0.02f, my + 0.045f, lw + 0.04f, 0.046f, 0.04f, 0.05f, 0.08f, 0.86f);
+        text(lbl, mx - lw * 0.5f, my + 0.058f, 0.0055f, 1.0f, 0.90f, 0.60f, 0.98f);
+      }
+    }
+    // Parked car marker when on foot
+    if (game.onFoot) {
+      float cx, cy;
+      worldToHud(game.carX, game.carZ, &cx, &cy);
+      if (std::fabs(cx) < ax && std::fabs(cy) < 1.0f) {
+        disc(cx, cy, 0.024f, 0.25f, 0.85f, 0.98f, 0.98f, 14);
+      }
+    }
+    // Player directional arrow
+    {
+      float pxh, pyh;
+      worldToHud(game.px, game.pz, &pxh, &pyh);
+      if (std::fabs(pxh) < ax && std::fabs(pyh) < 1.0f) {
+        const float mh = 0.046f;
+        const float s = std::sin(game.heading), c = std::cos(game.heading);
+        auto rotPt = [&](float lx, float ly, float* ox, float* oy) {
+          *ox = pxh - lx * c + ly * s;
+          *oy = pyh - lx * s - ly * c;
+        };
+        float x0, y0, x1, y1, x2, y2;
+        rotPt(0.0f, mh, &x0, &y0);
+        rotPt(-mh * 0.62f, -mh * 0.72f, &x1, &y1);
+        rotPt(mh * 0.62f, -mh * 0.72f, &x2, &y2);
+        tri(x0, y0, x1, y1, x2, y2, 1.0f, 0.92f, 0.18f, 1.0f);
+      }
+    }
+
+    // Top-left title bar
+    {
+      const char* ttl = "PHNOM PENH MAP";
+      float tw = textWidth(ttl, 0.0085f);
+      panel(-ax + 0.05f, 0.80f, tw + 0.10f, 0.11f, 0.04f, 0.06f, 0.10f, 0.90f);
+      text(ttl, -ax + 0.10f, 0.835f, 0.0085f, 0.45f, 0.88f, 0.98f, 1.0f);
+    }
+    // Top-right CLOSE button
+    {
+      const float bw = 0.23f, bh = 0.11f, bx = ax - 0.05f - bw, by = 0.80f;
+      panel(bx, by, bw, bh, 0.78f, 0.16f, 0.18f, 0.94f);
+      float cw = textWidth("CLOSE", 0.0080f);
+      text("CLOSE", bx + (bw - cw) * 0.5f, by + 0.035f, 0.0080f, 1, 1, 1, 1);
+    }
+    // Bottom-right + / - zoom buttons
+    {
+      const float zx = ax - 0.14f, zPlusY = -0.48f, zMinusY = -0.74f, zr = 0.095f;
+      disc(zx, zPlusY, zr, 0.06f, 0.08f, 0.12f, 0.92f, 20);
+      arc(zx, zPlusY, zr * 0.88f, zr, 0.0f, 6.2831853f, 0.45f, 0.88f, 0.98f, 0.90f);
+      quad(zx - 0.045f, zPlusY - 0.010f, 0.090f, 0.020f, 1, 1, 1, 0.98f);
+      quad(zx - 0.010f, zPlusY - 0.045f, 0.020f, 0.090f, 1, 1, 1, 0.98f);
+
+      disc(zx, zMinusY, zr, 0.06f, 0.08f, 0.12f, 0.92f, 20);
+      arc(zx, zMinusY, zr * 0.88f, zr, 0.0f, 6.2831853f, 0.45f, 0.88f, 0.98f, 0.90f);
+      quad(zx - 0.045f, zMinusY - 0.010f, 0.090f, 0.020f, 1, 1, 1, 0.98f);
+    }
+    // Bottom-left CENTER button
+    {
+      const float bw = 0.30f, bh = 0.11f, bx = -ax + 0.06f, by = -0.80f;
+      panel(bx, by, bw, bh, 0.06f, 0.08f, 0.12f, 0.92f);
+      float cw = textWidth("CENTER", 0.0075f);
+      text("CENTER", bx + (bw - cw) * 0.5f, by + 0.036f, 0.0075f, 0.96f, 0.97f, 0.99f, 1);
+    }
+    return;
+  }
 
   // ---------------- left controls: walking joystick vs driving steering buttons ----------------
   if (game.onFoot) {
@@ -2261,11 +2343,53 @@ void Renderer::draw(const Game& game, const HudState& hud, float timeSeconds) {
   // 3D Vehicles with animated wheels, and Rigged 3D Characters (LOD0-LOD3).
   drawPbrScene(game, hud, vp, lightVP, night, sunDir, dayColor, fogColor, timeSeconds);
 
+  if (hud.fullMap && minimapVerts_ > 0) {
+    glViewport(0, 0, width_, height_);
+    glDisable(GL_DEPTH_TEST);
+    glUseProgram(hudProg_);
+    glUniform4f(uHudClip_, 0.0f, 0.0f, 0.0f, 0.0f);
+    const M4 ident = matIdentity();
+    glUniformMatrix4fv(uHudMvp_, 1, GL_FALSE, ident.m);
+    const float bgQuad[6 * 6] = {
+        -1.0f, -1.0f, 0.07f, 0.09f, 0.12f, 0.96f,
+         1.0f, -1.0f, 0.07f, 0.09f, 0.12f, 0.96f,
+         1.0f,  1.0f, 0.07f, 0.09f, 0.12f, 0.96f,
+        -1.0f, -1.0f, 0.07f, 0.09f, 0.12f, 0.96f,
+         1.0f,  1.0f, 0.07f, 0.09f, 0.12f, 0.96f,
+        -1.0f,  1.0f, 0.07f, 0.09f, 0.12f, 0.96f,
+    };
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glBindBuffer(GL_ARRAY_BUFFER, hudVbo_);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(bgQuad), bgQuad, GL_DYNAMIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 24, nullptr);
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, 24, reinterpret_cast<void*>(8));
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+
+    const float rx = hud.fullMapRange * aspect;
+    const float rz = hud.fullMapRange;
+    M4 mm = matOrtho(hud.fullMapCenterX - rx, hud.fullMapCenterX + rx,
+                     hud.fullMapCenterZ + rz, hud.fullMapCenterZ - rz, -100.0f, 100.0f);
+    glUniformMatrix4fv(uHudMvp_, 1, GL_FALSE, mm.m);
+    glBindBuffer(GL_ARRAY_BUFFER, minimapVbo_);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 24, nullptr);
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, 24, reinterpret_cast<void*>(8));
+    glDrawArrays(GL_TRIANGLES, 0, minimapVerts_);
+    glDisable(GL_BLEND);
+    glDisableVertexAttribArray(3);
+    glDisableVertexAttribArray(0);
+    glEnable(GL_DEPTH_TEST);
+  }
+
   // Minimap content (exact match to buildHud circular radar coordinates).
   const int mmPixels = static_cast<int>(std::min(width_, height_) * 0.28f);
   const int mmLeft = static_cast<int>(0.035f * width_);
   const int mmBottom = height_ - mmPixels - static_cast<int>(0.045f * height_);
-  if (minimapVerts_ > 0) {
+  if (!hud.fullMap && minimapVerts_ > 0) {
     glViewport(mmLeft, mmBottom, mmPixels, mmPixels);
     glDisable(GL_DEPTH_TEST);
     glUseProgram(hudProg_);

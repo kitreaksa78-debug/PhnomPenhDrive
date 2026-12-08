@@ -27,6 +27,10 @@ struct HudState {
   bool brakeHeld = false;
   bool handbrakeHeld = false;
   float minimapRange = 300.0f;   // metres from centre to edge
+  bool fullMap = false;
+  float fullMapCenterX = 0.0f;
+  float fullMapCenterZ = 0.0f;
+  float fullMapRange = 1600.0f;
 };
 
 struct GpuMesh {

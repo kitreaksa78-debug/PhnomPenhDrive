@@ -110,6 +110,8 @@ struct AppState {
   float steer = 0.0f;
   float moveY = 0.0f;
   bool gas = false, brake = false, enterExit = false;
+  bool mapPanning = false;
+  float mapPanLastX = 0.0f, mapPanLastY = 0.0f;
   double startTime = 0.0;
 };
 
@@ -241,7 +243,7 @@ void firstFrameInit(android_app* app) {
     flog("cleared %zu OSM buildings overlapping 3D landmarks", cleared);
     // Spawn on Norodom Blvd facing Independence Monument (0, 0) with parked Tuk-Tuk
     g.game.resetPlayer(0.0f, 38.0f, 3.14159265f);
-    g.game.model = pp::VEH_TUKTUK;
+    g.game.model = pp::VEH_SEDAN;
     g.game.onFoot = true;
     g.game.px = g.game.carX - std::cos(g.game.carHeading) * 2.4f;
     g.game.pz = g.game.carZ + std::sin(g.game.carHeading) * 2.4f;
@@ -283,10 +285,82 @@ int32_t handleInput(android_app* app, AInputEvent* event) {
   if (w <= 0 || h <= 0) return 1;
 
   const float ax = w / h;
-  float steer = 0.0f, moveY = 0.0f;
-  bool gas = false, brake = false;
   const bool isDown = (masked == AMOTION_EVENT_ACTION_DOWN ||
                        masked == AMOTION_EVENT_ACTION_POINTER_DOWN);
+
+  // Full-screen interactive map mode: tap CLOSE/+/-/CENTER or drag to pan.
+  if (g.hud.fullMap) {
+    g.steer = 0.0f;
+    g.moveY = 0.0f;
+    g.gas = false;
+    g.brake = false;
+    if (count > 0) {
+      const float sx = AMotionEvent_getX(event, 0);
+      const float sy = AMotionEvent_getY(event, 0);
+      const float hx = (2.0f * sx / w - 1.0f) * ax;
+      const float hy = 1.0f - 2.0f * sy / h;
+      if (isDown) {
+        if (hx > ax - 0.28f && hy > 0.74f) {
+          g.hud.fullMap = false;
+          g.mapPanning = false;
+          return 1;
+        }
+        if (std::hypot(hx - (ax - 0.14f), hy - (-0.48f)) < 0.13f) {
+          g.hud.fullMapRange = std::max(350.0f, g.hud.fullMapRange * 0.68f);
+          return 1;
+        }
+        if (std::hypot(hx - (ax - 0.14f), hy - (-0.74f)) < 0.13f) {
+          g.hud.fullMapRange = std::min(3500.0f, g.hud.fullMapRange * 1.45f);
+          return 1;
+        }
+        if (hx < -ax + 0.42f && hy < -0.60f) {
+          g.hud.fullMapCenterX = g.game.px;
+          g.hud.fullMapCenterZ = g.game.pz;
+          return 1;
+        }
+        g.mapPanning = true;
+        g.mapPanLastX = sx;
+        g.mapPanLastY = sy;
+      } else if (masked == AMOTION_EVENT_ACTION_MOVE && g.mapPanning) {
+        const float dx = sx - g.mapPanLastX;
+        const float dy = sy - g.mapPanLastY;
+        g.mapPanLastX = sx;
+        g.mapPanLastY = sy;
+        const float mPerPx = (2.0f * g.hud.fullMapRange) / h;
+        g.hud.fullMapCenterX = pp::clampf(g.hud.fullMapCenterX - dx * mPerPx,
+                                          g.game.map.minX, g.game.map.maxX);
+        g.hud.fullMapCenterZ = pp::clampf(g.hud.fullMapCenterZ - dy * mPerPx,
+                                          g.game.map.minZ, g.game.map.maxZ);
+      } else if (masked == AMOTION_EVENT_ACTION_UP || masked == AMOTION_EVENT_ACTION_CANCEL) {
+        g.mapPanning = false;
+      }
+    }
+    return 1;
+  }
+
+  // Tap on circular minimap in top-left corner to open Full Map
+  if (isDown && index >= 0 && index < count) {
+    const float sx = AMotionEvent_getX(event, index);
+    const float sy = AMotionEvent_getY(event, index);
+    const float mmPixels = std::min(w, h) * 0.28f;
+    const float mmCx = 0.035f * w + mmPixels * 0.5f;
+    const float mmCy = 0.045f * h + mmPixels * 0.5f;
+    if (std::hypot(sx - mmCx, sy - mmCy) <= mmPixels * 0.54f) {
+      g.hud.fullMap = true;
+      g.hud.fullMapCenterX = g.game.px;
+      g.hud.fullMapCenterZ = g.game.pz;
+      g.hud.fullMapRange = 1600.0f;
+      g.mapPanning = false;
+      g.steer = 0.0f;
+      g.moveY = 0.0f;
+      g.gas = false;
+      g.brake = false;
+      return 1;
+    }
+  }
+
+  float steer = 0.0f, moveY = 0.0f;
+  bool gas = false, brake = false;
   const bool onFoot = g.game.onFoot;
   const bool canCar = g.game.nearVehicle(6.0f);
   const float joyX = -ax + 0.34f, joyY = -0.58f;

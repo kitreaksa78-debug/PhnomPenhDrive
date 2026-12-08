@@ -228,6 +228,158 @@ void buildFourWheelCarBody(MeshData& out, int lod, V3 paintColor, float len, flo
   }
 }
 
+void buildSportsCoupeBody(MeshData& out, int lod, V3 paintColor) {
+  MeshBuilder mb(out);
+  const float len = 4.65f, wid = 1.92f;
+  const float hw = wid * 0.5f, hl = len * 0.5f;
+  const float groundClear = 0.16f;
+  const float bodyH = 0.50f, cabinH = 0.50f;
+  const float hoodLen = 1.48f, trunkLen = 0.72f;
+  const float cabLen = len - hoodLen - trunkLen;
+  const float cabZ = -hl + trunkLen + cabLen * 0.5f;
+  const float cabBaseY = groundClear + bodyH;
+  const float roofY = cabBaseY + cabinH;
+
+  if (lod == LOD3) {
+    mb.setMaterial(mat::carPaint(paintColor));
+    mb.addBox(v3(0, groundClear + bodyH * 0.5f, 0), v3(wid, bodyH, len));
+    mb.setMaterial(mat::glass());
+    mb.addBox(v3(0, cabBaseY + cabinH * 0.45f, cabZ), v3(wid * 0.80f, cabinH * 0.90f, cabLen * 0.82f));
+    return;
+  }
+
+  const float bev = (lod == LOD0) ? 0.055f : 0.03f;
+  const float wheelFrontZ = 1.40f, wheelRearZ = -1.36f, archR = 0.40f;
+  const float midLen = (wheelFrontZ - archR) - (wheelRearZ + archR);
+  const float midZ = (wheelFrontZ - archR + wheelRearZ + archR) * 0.5f;
+
+  // Underbody chassis, front splitter, side skirts & rear diffuser
+  mb.setMaterial(mat::darkTrim());
+  mb.addBox(v3(0, groundClear + 0.06f, 0), v3(wid * 0.68f, 0.12f, len * 0.92f));
+  mb.addBeveledBox(v3(0, groundClear + 0.04f, hl - 0.06f), v3(wid * 0.98f, 0.07f, 0.24f), 0.015f);
+  mb.addBeveledBox(v3(0, groundClear + 0.07f, midZ), v3(wid * 0.99f, 0.11f, midLen), 0.015f);
+  mb.addBeveledBox(v3(0, groundClear + 0.08f, -hl + 0.07f), v3(wid * 0.97f, 0.15f, 0.22f), 0.02f);
+
+  // Main low-slung sculpted coupe body
+  mb.setMaterial(mat::carPaint(paintColor));
+  const float beltY = groundClear + bodyH * 0.66f;
+  const float beltH = bodyH * 0.66f;
+  mb.addBeveledBox(v3(0, beltY, 0), v3(wid, beltH, len * 0.96f), bev);
+  if (midLen > 0.3f) {
+    mb.addBeveledBox(v3(0, groundClear + bodyH * 0.30f, midZ),
+                     v3(wid * 0.98f, bodyH * 0.40f, midLen), bev * 0.6f);
+  }
+  const float noseLen = (hl - 0.06f) - (wheelFrontZ + archR);
+  if (noseLen > 0.10f) {
+    mb.addBeveledBox(v3(0, groundClear + bodyH * 0.30f, wheelFrontZ + archR + noseLen * 0.5f),
+                     v3(wid * 0.94f, bodyH * 0.38f, noseLen), bev * 0.5f);
+  }
+  const float tailLen = (wheelRearZ - archR) - (-hl + 0.06f);
+  if (tailLen > 0.10f) {
+    mb.addBeveledBox(v3(0, groundClear + bodyH * 0.30f, -hl + 0.06f + tailLen * 0.5f),
+                     v3(wid * 0.96f, bodyH * 0.40f, tailLen), bev * 0.5f);
+  }
+
+  // Sporty black fender flare eyebrows (JDM coupe style)
+  if (lod <= LOD1) {
+    mb.setMaterial(mat::darkTrim());
+    for (float wz : {wheelFrontZ, wheelRearZ}) {
+      for (float sx : {-1.0f, 1.0f}) {
+        mb.addBeveledBox(v3(sx * (hw - 0.02f), groundClear + bodyH * 0.56f, wz),
+                         v3(0.11f, 0.09f, archR * 1.92f), 0.02f);
+      }
+    }
+  }
+
+  // Long tapered sport hood
+  mb.setMaterial(mat::carPaint(paintColor));
+  M4 hoodRot = matMul(matTranslate(v3(0, groundClear + bodyH - 0.02f, hl - hoodLen * 0.5f - 0.04f)),
+                      matRotX(0.085f));
+  mb.addBeveledBox(v3(0, 0, 0), v3(wid * 0.88f, 0.09f, hoodLen * 0.94f), bev * 0.5f, &hoodRot);
+
+  // Subtle rear lip spoiler on decklid
+  mb.addBeveledBox(v3(0, cabBaseY + 0.05f, -hl + 0.14f), v3(wid * 0.88f, 0.06f, 0.16f), 0.018f);
+
+  // Front grille & sleek headlights
+  mb.setMaterial(mat::darkTrim());
+  mb.addBox(v3(0, groundClear + bodyH * 0.44f, hl - 0.01f), v3(wid * 0.54f, bodyH * 0.32f, 0.05f));
+  mb.setMaterial(mat::headlight());
+  mb.addBeveledBox(v3(-hw + 0.25f, groundClear + bodyH * 0.58f, hl - 0.03f), v3(0.36f, 0.11f, 0.08f), 0.02f);
+  mb.addBeveledBox(v3(hw - 0.25f, groundClear + bodyH * 0.58f, hl - 0.03f), v3(0.36f, 0.11f, 0.08f), 0.02f);
+
+  // Full-width sports coupe LED taillight bar + side brake light pods
+  mb.setMaterial(mat::darkTrim());
+  mb.addBox(v3(0, groundClear + bodyH * 0.66f, -hl + 0.01f), v3(wid * 0.88f, 0.14f, 0.05f));
+  mb.setMaterial(mat::brakeLight());
+  mb.addBeveledBox(v3(0, groundClear + bodyH * 0.66f, -hl + 0.005f), v3(wid * 0.84f, 0.045f, 0.05f), 0.01f);
+  mb.addBeveledBox(v3(-hw + 0.23f, groundClear + bodyH * 0.66f, -hl + 0.01f), v3(0.34f, 0.11f, 0.07f), 0.02f);
+  mb.addBeveledBox(v3(hw - 0.23f, groundClear + bodyH * 0.66f, -hl + 0.01f), v3(0.34f, 0.11f, 0.07f), 0.02f);
+
+  // Rear license plate
+  if (lod <= LOD1) {
+    mb.setMaterial(mat::concrete({0.94f, 0.95f, 0.97f}));
+    mb.addBox(v3(0, groundClear + bodyH * 0.42f, -hl - 0.01f), v3(0.42f, 0.11f, 0.02f));
+  }
+
+  // Fastback coupe cabin: dark tinted greenhouse, sloped windshield & fastback rear glass
+  mb.setMaterial(mat::glass());
+  mb.addBeveledBox(v3(0, cabBaseY + cabinH * 0.42f, cabZ + 0.04f),
+                   v3(wid * 0.78f, cabinH * 0.82f, cabLen * 0.62f), 0.04f);
+
+  M4 wsRot = matMul(matTranslate(v3(0, cabBaseY + cabinH * 0.44f, cabZ + cabLen * 0.36f)),
+                    matRotX(0.58f));
+  mb.addBox(v3(0, 0, 0), v3(wid * 0.76f, cabinH * 1.10f, 0.06f), &wsRot);
+
+  // Long sleek fastback rear glass
+  const float rearSlope = -0.78f;
+  M4 rwRot = matMul(matTranslate(v3(0, cabBaseY + cabinH * 0.40f, cabZ - cabLen * 0.38f)),
+                    matRotX(rearSlope));
+  mb.addBox(v3(0, 0, 0), v3(wid * 0.75f, cabinH * 1.28f, 0.06f), &rwRot);
+
+  // Rear window louvers (classic JDM sports coupe detail)
+  if (lod <= LOD1) {
+    mb.setMaterial(mat::darkTrim());
+    for (int lv = 0; lv < 5; lv++) {
+      float t = (lv - 2) * 0.13f;
+      mb.addBox(v3(0, t, -0.045f), v3(wid * 0.70f, 0.025f, 0.055f), &rwRot);
+    }
+  }
+
+  // Sleek coupe roof & A/C pillars
+  mb.setMaterial(mat::carPaint(paintColor));
+  mb.addBeveledBox(v3(0, roofY - 0.04f, cabZ + 0.04f), v3(wid * 0.78f, 0.07f, cabLen * 0.46f), 0.03f);
+  const float pillarW = 0.08f;
+  for (float sx : {-1.0f, 1.0f}) {
+    const float px = sx * (wid * 0.39f);
+    M4 aPil = matMul(matTranslate(v3(px, cabBaseY + cabinH * 0.46f, cabZ + cabLen * 0.36f)),
+                     matRotX(0.58f));
+    mb.addBox(v3(0, 0, 0), v3(pillarW, cabinH * 1.12f, 0.075f), &aPil);
+    M4 cPil = matMul(matTranslate(v3(px, cabBaseY + cabinH * 0.42f, cabZ - cabLen * 0.38f)),
+                     matRotX(rearSlope));
+    mb.addBox(v3(0, 0, 0), v3(pillarW * 1.2f, cabinH * 1.30f, 0.09f), &cPil);
+
+    if (lod <= LOD1) {
+      mb.setMaterial(mat::chrome());
+      mb.addBox(v3(sx * (hw + 0.01f), groundClear + bodyH * 0.76f, cabZ + 0.04f),
+                v3(0.025f, 0.03f, 0.13f));
+      if (lod == LOD0) {
+        mb.setMaterial(mat::carPaint(paintColor));
+        mb.addBeveledBox(v3(sx * (hw + 0.08f), cabBaseY + 0.07f, cabZ + cabLen * 0.32f),
+                         v3(0.16f, 0.09f, 0.07f), 0.02f);
+      }
+      mb.setMaterial(mat::carPaint(paintColor));
+    }
+  }
+
+  // Dual chrome sport exhausts
+  if (lod <= LOD1) {
+    mb.setMaterial(mat::chrome());
+    for (float sx : {-1.0f, 1.0f}) {
+      mb.addCylinder(v3(sx * hw * 0.56f, groundClear + 0.06f, -hl - 0.02f), 0.042f, 0.042f, 0.14f, 8);
+    }
+  }
+}
+
 void buildTukTukBody(MeshData& out, int lod) {
   MeshBuilder mb(out);
   if (lod == LOD3) {
@@ -476,23 +628,22 @@ void VehicleMeshLibrary::buildAll() {
     a.collision = {{0, 0.86f, 0}, {0.95f, 0.86f, 2.45f}};
   }
 
-  // 1: VEH_SEDAN
+  // 1: VEH_SEDAN (Sports Coupe)
   {
     VehicleAsset& a = assets_[VEH_SEDAN];
-    a.body.name = "Sedan";
+    a.body.name = "SportsCoupe";
     for (int l = 0; l < LOD_COUNT; l++) {
-      buildFourWheelCarBody(a.body.lods[l], l, {0.14f, 0.28f, 0.52f},
-                            4.80f, 1.84f, 0.58f, 0.64f, 1.32f, 0.92f, false, false);
+      buildSportsCoupeBody(a.body.lods[l], l, {0.76f, 0.12f, 0.14f});
       a.body.lods[l].computeBounds();
     }
-    buildWheelLODs(a.wheel, 0.34f, 0.22f);
+    buildWheelLODs(a.wheel, 0.35f, 0.25f);
     a.wheels = {
-        {{-0.82f, 0.34f, 1.42f}, 0.34f, 0.22f, true},
-        {{0.82f, 0.34f, 1.42f}, 0.34f, 0.22f, true},
-        {{-0.82f, 0.34f, -1.40f}, 0.34f, 0.22f, false},
-        {{0.82f, 0.34f, -1.40f}, 0.34f, 0.22f, false},
+        {{-0.86f, 0.35f, 1.40f}, 0.35f, 0.25f, true},
+        {{0.86f, 0.35f, 1.40f}, 0.35f, 0.25f, true},
+        {{-0.86f, 0.35f, -1.36f}, 0.35f, 0.25f, false},
+        {{0.86f, 0.35f, -1.36f}, 0.35f, 0.25f, false},
     };
-    a.collision = {{0, 0.73f, 0}, {0.92f, 0.73f, 2.42f}};
+    a.collision = {{0, 0.65f, 0}, {0.96f, 0.65f, 2.33f}};
   }
 
   // 2: VEH_TUKTUK
