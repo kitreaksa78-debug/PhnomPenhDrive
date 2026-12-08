@@ -1,0 +1,2308 @@
+#include "render_gl.h"
+
+#include <GLES3/gl3.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+#include "actor_atlas_gen.h"
+#include "car_atlas_gen.h"
+#include "core_math.h"
+
+namespace pp {
+namespace {
+
+const V3 kSun = {0.44f, 0.62f, 0.35f};
+const V3 kFogColor = {0.70f, 0.78f, 0.88f};
+const float kFogDensity = 0.0011f;
+const float kViewDistance = 430.0f;
+
+// ------------------------------------------------------------- shaders ----
+
+const char* kTexVS = R"GLSL(#version 300 es
+in vec3 aPos; in vec2 aUV; in vec3 aTint;
+uniform mat4 uMVP;
+uniform mat4 uLightVP;
+out vec2 vUV; out vec3 vTint; out vec3 vWorld; out vec4 vShadowCoord;
+void main() {
+  vUV = aUV;
+  vTint = aTint;
+  vWorld = aPos;
+  vShadowCoord = uLightVP * vec4(aPos, 1.0);
+  gl_Position = uMVP * vec4(aPos, 1.0);
+})GLSL";
+
+const char* kTexFS = R"GLSL(#version 300 es
+precision highp float;
+in vec2 vUV; in vec3 vTint; in vec3 vWorld; in vec4 vShadowCoord;
+uniform sampler2D uTex;
+uniform sampler2D uShadowTex;
+uniform vec3 uCam; uniform vec3 uFogColor; uniform float uFog;
+uniform float uAlphaTest;
+uniform vec3 uDayColor;
+uniform float uNight;
+out vec4 o;
+float sampleTexShadow(vec4 sc) {
+  vec3 proj = sc.xyz / sc.w;
+  proj = proj * 0.5 + 0.5;
+  if (proj.x < 0.01 || proj.x > 0.99 || proj.y < 0.01 || proj.y > 0.99 || proj.z > 1.0)
+    return 1.0;
+  float texel = 1.0 / 1024.0;
+  float sh = 0.0;
+  for (int x = 0; x <= 1; x++) {
+    for (int y = 0; y <= 1; y++) {
+      float d = texture(uShadowTex, proj.xy + vec2(float(x) - 0.5, float(y) - 0.5) * texel).r;
+      sh += (proj.z - 0.0018 <= d) ? 1.0 : 0.0;
+    }
+  }
+  return mix(0.42, 1.0, sh * 0.25);
+}
+void main() {
+  vec3 c;
+  float flatAlpha = 1.0;
+  float emissive = 0.0;
+  if (vUV.x < 0.0) {
+    c = vTint;                       // untextured geometry (roads, roofs, shadows)
+    flatAlpha = clamp(-vUV.y, 0.0, 1.0);
+  } else {
+    vec4 t = texture(uTex, vUV);
+    if (t.a < uAlphaTest) discard;
+    c = t.rgb * vTint;
+    emissive = t.a;                  // facade atlas: alpha is the lit-window mask
+  }
+  float sh = mix(1.0, sampleTexShadow(vShadowCoord), 1.0 - uNight * 0.85);
+  c *= uDayColor * sh;
+  // Warm street-lamp glow pools along roads at night
+  float lampGrid = smoothstep(0.65, 1.0, sin(vWorld.x * 0.22) * sin(vWorld.z * 0.22));
+  c += vec3(0.95, 0.72, 0.36) * lampGrid * uNight * 0.14 * (1.0 - step(2.5, vWorld.y));
+  c += vec3(1.0, 0.76, 0.42) * emissive * uNight * 0.68;
+  float d = length(uCam - vWorld);
+  float fog = 1.0 - exp(-pow(d * uFog, 2.0));
+  c = mix(c, uFogColor, clamp(fog, 0.0, 1.0));
+  c = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);
+  o = vec4(pow(c, vec3(1.0 / 2.2)), flatAlpha);
+})GLSL";
+
+const char* kGroundVS = R"GLSL(#version 300 es
+in vec3 aPos;
+uniform mat4 uMVP;
+out vec3 vWorld;
+void main() {
+  vWorld = aPos;
+  gl_Position = uMVP * vec4(aPos, 1.0);
+})GLSL";
+
+const char* kGroundFS = R"GLSL(#version 300 es
+precision highp float;
+in vec3 vWorld;
+uniform vec3 uCam; uniform vec3 uFogColor; uniform float uFog;
+out vec4 o;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 8734.53); }
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x),
+             mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+}
+void main() {
+  vec2 p = vWorld.xz;
+  float n = noise(p * 0.35) * 0.5 + noise(p * 1.7) * 0.3 + noise(p * 9.0) * 0.2;
+  vec3 dirt = vec3(0.20, 0.18, 0.15);
+  vec3 paving = vec3(0.30, 0.29, 0.27);
+  vec3 col = mix(dirt, paving, smoothstep(0.30, 0.70, n));
+  // faint paving joints every 3 m
+  vec2 g = abs(fract(p / 3.0) - 0.5);
+  col *= 0.93 + 0.07 * step(0.45, max(g.x, g.y));
+  col *= 0.88 + 0.22 * n;
+  float d = length(uCam - vWorld);
+  float fog = 1.0 - exp(-pow(d * uFog, 2.0));
+  col = mix(col, uFogColor, clamp(fog, 0.0, 1.0));
+  col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
+  o = vec4(pow(col, vec3(1.0 / 2.2)), 1.0);
+})GLSL";
+
+const char* kWaterVS = R"GLSL(#version 300 es
+in vec3 aPos;
+uniform mat4 uMVP;
+out vec3 vWorld;
+void main() {
+  vWorld = aPos;
+  gl_Position = uMVP * vec4(aPos, 1.0);
+})GLSL";
+
+const char* kWaterFS = R"GLSL(#version 300 es
+precision highp float;
+in vec3 vWorld;
+uniform vec3 uCam; uniform vec3 uFogColor; uniform float uFog; uniform float uTime;
+out vec4 o;
+// slope of one travelling wave: direction, frequency, height, speed
+vec2 slope(vec2 p, vec2 dir, float f, float h, float sp) {
+  vec2 d = normalize(dir);
+  return d * (cos(dot(p, d) * f + uTime * sp) * f * h);
+}
+void main() {
+  vec2 p = vWorld.xz;
+  float d = length(uCam - vWorld);
+  vec2 g = slope(p, vec2(1.0, 0.3), 0.45, 0.10, 0.9)
+         + slope(p, vec2(-0.4, 1.0), 0.90, 0.045, 1.3);
+  // fine ripples fade with distance to avoid shimmer
+  g += (slope(p, vec2(0.7, -0.8), 2.3, 0.016, 2.1)
+      + slope(p, vec2(-1.0, -0.2), 4.7, 0.006, 3.0)) * exp(-d * 0.02);
+  vec3 N = normalize(vec3(-g.x, 1.0, -g.y));
+  vec3 V = normalize(uCam - vWorld);
+  vec3 R = reflect(-V, N);
+  float F = 0.02 + 0.98 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
+  float day = clamp(dot(uFogColor, vec3(0.333)) * 1.6, 0.08, 1.0);
+  vec3 sky = mix(uFogColor, vec3(0.16, 0.32, 0.62) * day, clamp(R.y * 1.6, 0.0, 1.0));
+  vec3 body = vec3(0.09, 0.11, 0.07) * day;  // silty river colour
+  vec3 col = mix(body, sky, F);
+  vec3 L = normalize(vec3(0.3, 0.7, 0.4));
+  col += vec3(1.0, 0.92, 0.75) * pow(max(dot(R, L), 0.0), 220.0) * 2.5 * day;
+  float fog = 1.0 - exp(-pow(d * uFog, 2.0));
+  col = mix(col, uFogColor, clamp(fog, 0.0, 1.0));
+  col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
+  o = vec4(pow(col, vec3(1.0 / 2.2)), 1.0);
+})GLSL";
+
+const char* kHudVS = R"GLSL(#version 300 es
+precision highp float;
+in vec2 aPos; in vec4 aCol;
+uniform mat4 uMVP;
+out vec4 vCol;
+out vec2 vNdc;
+void main() {
+  vCol = aCol;
+  gl_Position = uMVP * vec4(aPos, 0.0, 1.0);
+  vNdc = gl_Position.xy / gl_Position.w;
+})GLSL";
+
+const char* kHudFS = R"GLSL(#version 300 es
+precision highp float;
+in vec4 vCol;
+in vec2 vNdc;
+uniform vec4 uClip;
+out vec4 o;
+void main() {
+  vec4 col = vCol;
+  if (uClip.z > 0.0) {
+    vec2 d = (vNdc - uClip.xy) / uClip.zw;
+    float r2 = dot(d, d);
+    if (r2 > 1.0) discard;
+    col.a *= 1.0 - smoothstep(0.96, 1.0, r2);
+  }
+  o = col;
+})GLSL";
+
+const char* kSkyVS = R"GLSL(#version 300 es
+in vec2 aPos; out vec2 vUV;
+void main() { vUV = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.9999, 1.0); })GLSL";
+
+const char* kSkyFS = R"GLSL(#version 300 es
+precision highp float;
+in vec2 vUV; uniform vec3 uSunDir; uniform float uAspect; uniform float uNight;
+out vec4 o;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x),
+             mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+}
+float fbm(vec2 p) {
+  float v = 0.0, a = 0.5;
+  for (int i = 0; i < 5; i++) { v += a * noise(p); p *= 2.03; a *= 0.5; }
+  return v;
+}
+void main() {
+  vec3 top = mix(vec3(0.16, 0.38, 0.74), vec3(0.02, 0.04, 0.11), uNight);
+  vec3 hor = mix(vec3(0.74, 0.84, 0.95), vec3(0.09, 0.12, 0.22), uNight);
+  float t = pow(clamp(vUV.y, 0.0, 1.0), 0.55);
+  vec3 col = mix(hor, top, t);
+
+  // tropical cumulus: wide, puffy bands that thin out towards the horizon
+  vec2 cp = vec2((vUV.x - 0.5) * uAspect, vUV.y * 1.9) * vec2(2.6, 3.4);
+  float base = fbm(cp * 0.62 + vec2(4.3, 1.7));
+  float detail = fbm(cp * 1.9 + vec2(9.1, 3.3));
+  float cl = smoothstep(0.46, 0.74, base * 0.78 + detail * 0.30);
+  cl *= smoothstep(0.05, 0.32, vUV.y);
+  float bright = 0.70 + 0.30 * smoothstep(0.45, 0.90, detail);
+  vec3 cloudCol = mix(vec3(0.62, 0.67, 0.76), vec3(1.0, 0.99, 0.96), bright);
+  cloudCol = mix(cloudCol, vec3(0.10, 0.12, 0.20), uNight * 0.85);
+  col = mix(col, cloudCol, cl * 0.94);
+
+  // stars at night
+  float star = step(0.9982, hash(floor(vUV * vec2(720.0, 460.0))));
+  star *= uNight * smoothstep(0.10, 0.42, vUV.y);
+  col += vec3(star) * 0.9;
+
+  vec2 d = vec2((vUV.x - 0.5) * uAspect, vUV.y - 0.30);
+  float r = length(d);
+  // sun by day, moon by night
+  float sunAmt = 1.0 - uNight;
+  col += vec3(1.0, 0.80, 0.52) * sin(sunAmt * 1.57) *
+         (exp(-r * 7.0) * 0.45 + exp(-r * 2.0) * 0.14);
+  col = mix(col, vec3(1.0, 0.97, 0.88),
+            smoothstep(0.050, 0.036, r) * sunAmt * (1.0 - cl));
+  vec2 md = vec2((vUV.x - 0.30) * uAspect, vUV.y - 0.52);
+  float mr = length(md);
+  col = mix(col, vec3(0.92, 0.94, 0.98),
+            smoothstep(0.030, 0.024, mr) * uNight * (1.0 - cl));
+  col += vec3(0.35, 0.40, 0.55) * exp(-mr * 9.0) * uNight * 0.5;
+  col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
+  o = vec4(pow(col, vec3(1.0 / 2.2)), 1.0);
+})GLSL";
+
+// -------------------------------------------------------------- helpers ----
+
+unsigned int compile(GLenum type, const char* src, const char** error) {
+  unsigned int s = glCreateShader(type);
+  glShaderSource(s, 1, &src, nullptr);
+  glCompileShader(s);
+  GLint ok = 0;
+  glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+  if (!ok) {
+    char log[1024];
+    glGetShaderInfoLog(s, sizeof(log), nullptr, log);
+    std::fprintf(stderr, "shader error: %s\n", log);
+    *error = "shader compile failed";
+  }
+  return s;
+}
+
+unsigned int linkProgram(const char* vs, const char* fs, const char** error) {
+  unsigned int p = glCreateProgram();
+  unsigned int a = compile(GL_VERTEX_SHADER, vs, error);
+  unsigned int b = compile(GL_FRAGMENT_SHADER, fs, error);
+  glAttachShader(p, a);
+  glAttachShader(p, b);
+  glBindAttribLocation(p, 0, "aPos");
+  glBindAttribLocation(p, 1, "aUV");
+  glBindAttribLocation(p, 2, "aTint");
+  glBindAttribLocation(p, 3, "aCol");
+  glLinkProgram(p);
+  GLint ok = 0;
+  glGetProgramiv(p, GL_LINK_STATUS, &ok);
+  if (!ok) {
+    char log[1024];
+    glGetProgramInfoLog(p, sizeof(log), nullptr, log);
+    std::fprintf(stderr, "link error: %s\n", log);
+    *error = "program link failed";
+  }
+  glDeleteShader(a);
+  glDeleteShader(b);
+  return p;
+}
+
+
+const char* kShadowVS = R"GLSL(#version 300 es
+in vec3 aPos;
+uniform mat4 uMVP;
+void main() {
+  gl_Position = uMVP * vec4(aPos, 1.0);
+})GLSL";
+
+const char* kShadowFS = R"GLSL(#version 300 es
+precision mediump float;
+out vec4 o;
+void main() { o = vec4(1.0); }
+)GLSL";
+
+const char* kPbrVS = R"GLSL(#version 300 es
+in vec3 aPos;
+in vec3 aNormal;
+in vec2 aUV;
+in vec3 aColor;
+in vec4 aPbr;
+uniform mat4 uMVP;
+uniform mat4 uModel;
+uniform mat4 uLightVP;
+out vec3 vWorld;
+out vec3 vNormal;
+out vec2 vUV;
+out vec3 vColor;
+out vec4 vPbr;
+out vec4 vShadowCoord;
+void main() {
+  vec4 wp = uModel * vec4(aPos, 1.0);
+  vWorld = wp.xyz;
+  vNormal = normalize(mat3(uModel) * aNormal);
+  vUV = aUV;
+  vColor = aColor;
+  vPbr = aPbr;
+  vShadowCoord = uLightVP * wp;
+  gl_Position = uMVP * wp;
+})GLSL";
+
+const char* kPbrFS = R"GLSL(#version 300 es
+precision highp float;
+in vec3 vWorld;
+in vec3 vNormal;
+in vec2 vUV;
+in vec3 vColor;
+in vec4 vPbr;
+in vec4 vShadowCoord;
+uniform vec3 uCam;
+uniform vec3 uSunDir;
+uniform vec3 uDayColor;
+uniform vec3 uFogColor;
+uniform float uFog;
+uniform float uNight;
+uniform vec3 uPaint;
+uniform float uUsePaint;
+uniform sampler2D uNormTex;
+uniform sampler2D uSurfTex;
+uniform sampler2D uShadowTex;
+out vec4 o;
+float sampleShadow(vec4 sc, float NdotL) {
+  vec3 proj = sc.xyz / sc.w;
+  proj = proj * 0.5 + 0.5;
+  if (proj.x < 0.01 || proj.x > 0.99 || proj.y < 0.01 || proj.y > 0.99 || proj.z > 1.0)
+    return 1.0;
+  float bias = max(0.0022 * (1.0 - NdotL), 0.0006);
+  float texel = 1.0 / 1024.0;
+  float sh = 0.0;
+  for (int x = 0; x <= 1; x++) {
+    for (int y = 0; y <= 1; y++) {
+      float d = texture(uShadowTex, proj.xy + vec2(float(x) - 0.5, float(y) - 0.5) * texel).r;
+      sh += (proj.z - bias <= d) ? 1.0 : 0.0;
+    }
+  }
+  return mix(0.28, 1.0, sh * 0.25);
+}
+const float PI = 3.14159265;
+float D_GGX(float NdotH, float r) {
+  float a = r * r;
+  float a2 = a * a;
+  float d = NdotH * NdotH * (a2 - 1.0) + 1.0;
+  return a2 / max(PI * d * d, 0.0001);
+}
+float G_Schlick(float NdotV, float r) {
+  float k = (r + 1.0) * (r + 1.0) / 8.0;
+  return NdotV / (NdotV * (1.0 - k) + k);
+}
+void main() {
+  vec3 N = normalize(vNormal);
+  vec2 detailUV = vWorld.xz * 0.25 + vUV;
+  vec3 nMap = texture(uNormTex, detailUV).xyz * 2.0 - 1.0;
+  vec3 surf = texture(uSurfTex, detailUV).rgb;
+
+  // Perturb normal gently on rough surfaces (asphalt, concrete, bark, stone)
+  float rough = clamp(vPbr.x * mix(0.85, 1.15, surf.r), 0.05, 1.0);
+  float metal = clamp(vPbr.y, 0.0, 1.0);
+  float ao = clamp(vPbr.z * mix(0.75, 1.0, surf.g), 0.1, 1.0);
+  float emissive = vPbr.w;
+  N = normalize(N + vec3(nMap.x, 0.0, nMap.y) * (rough * 0.18));
+
+  vec3 V = normalize(uCam - vWorld);
+  vec3 L = normalize(uSunDir.y > 0.05 ? uSunDir : vec3(0.3, 0.7, 0.4));
+  vec3 H = normalize(V + L);
+
+  float NdotL = max(dot(N, L), 0.0);
+  float NdotV = max(dot(N, V), 0.001);
+  float NdotH = max(dot(N, H), 0.0);
+  float VdotH = max(dot(V, H), 0.0);
+
+  vec3 albedo = vColor;
+  if (uUsePaint > 0.5 && metal > 0.38 && metal < 0.46 && rough < 0.22) {
+    albedo = uPaint;
+  }
+  vec3 F0 = mix(vec3(0.04), albedo, metal);
+  vec3 F = F0 + (1.0 - F0) * pow(1.0 - VdotH, 5.0);
+  float D = D_GGX(NdotH, rough);
+  float G = G_Schlick(NdotV, rough) * G_Schlick(NdotL, rough);
+  vec3 spec = (D * G * F) / max(4.0 * NdotV * NdotL, 0.001);
+  vec3 kD = (vec3(1.0) - F) * (1.0 - metal);
+
+  float shadow = mix(1.0, sampleShadow(vShadowCoord, NdotL), 1.0 - uNight * 0.85);
+  vec3 sunRad = uDayColor * 2.6;
+  vec3 Lo = (kD * albedo / PI + spec) * sunRad * NdotL * shadow;
+
+  // Hemisphere sky/ground IBL + Fresnel reflection for car paint, chrome, glass
+  vec3 R = reflect(-V, N);
+  vec3 skyCol = mix(vec3(0.34, 0.44, 0.62), vec3(0.06, 0.08, 0.14), uNight);
+  vec3 gndCol = vec3(0.18, 0.16, 0.14) * uDayColor;
+  vec3 env = mix(gndCol, skyCol, clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
+  vec3 amb = (kD * albedo * mix(gndCol, skyCol, clamp(N.y * 0.5 + 0.5, 0.0, 1.0)) * 0.65
+              + env * F * (1.0 - rough * 0.75)) * ao;
+
+  vec3 col = amb + Lo + albedo * emissive * (0.35 + 0.85 * uNight);
+
+  float dist = length(uCam - vWorld);
+  float fog = 1.0 - exp(-pow(dist * uFog, 2.0));
+  col = mix(col, uFogColor, clamp(fog, 0.0, 1.0));
+  col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
+  o = vec4(pow(max(col, vec3(0.0)), vec3(1.0 / 2.2)), 1.0);
+})GLSL";
+
+unsigned int linkPbrProgram(const char** error) {
+  auto compile = [&](GLenum type, const char* src) -> unsigned int {
+    unsigned int s = glCreateShader(type);
+    glShaderSource(s, 1, &src, nullptr);
+    glCompileShader(s);
+    GLint ok = 0;
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+      char log[1024];
+      glGetShaderInfoLog(s, sizeof(log), nullptr, log);
+      std::fprintf(stderr, "pbr shader error: %s\n", log);
+      *error = "pbr shader compile failed";
+    }
+    return s;
+  };
+  unsigned int p = glCreateProgram();
+  unsigned int a = compile(GL_VERTEX_SHADER, kPbrVS);
+  unsigned int b = compile(GL_FRAGMENT_SHADER, kPbrFS);
+  glAttachShader(p, a);
+  glAttachShader(p, b);
+  glBindAttribLocation(p, 0, "aPos");
+  glBindAttribLocation(p, 1, "aNormal");
+  glBindAttribLocation(p, 2, "aUV");
+  glBindAttribLocation(p, 3, "aColor");
+  glBindAttribLocation(p, 4, "aPbr");
+  glLinkProgram(p);
+  GLint ok = 0;
+  glGetProgramiv(p, GL_LINK_STATUS, &ok);
+  if (!ok) {
+    char log[1024];
+    glGetProgramInfoLog(p, sizeof(log), nullptr, log);
+    std::fprintf(stderr, "pbr link error: %s\n", log);
+    *error = "pbr program link failed";
+  }
+  glDeleteShader(a);
+  glDeleteShader(b);
+  return p;
+}
+
+struct Mesh {
+  std::vector<float> v;   // x,y,z,u,v,r,g,b
+  size_t vertCount() const { return v.size() / 8; }
+  void vert(float x, float y, float z, float u, float vv, float r, float g, float b) {
+    v.push_back(x); v.push_back(y); v.push_back(z);
+    v.push_back(u); v.push_back(vv);
+    v.push_back(r); v.push_back(g); v.push_back(b);
+  }
+  void tri(float x0, float y0, float z0, float u0, float v0,
+           float x1, float y1, float z1, float u1, float v1,
+           float x2, float y2, float z2, float u2, float v2,
+           float r, float g, float b) {
+    vert(x0, y0, z0, u0, v0, r, g, b);
+    vert(x1, y1, z1, u1, v1, r, g, b);
+    vert(x2, y2, z2, u2, v2, r, g, b);
+  }
+};
+
+// Ear clipping triangulation of a simple polygon given in XZ.
+void triangulate(const std::vector<float>& px, const std::vector<float>& pz,
+                 std::vector<int>* out) {
+  const int n = static_cast<int>(px.size());
+  out->clear();
+  if (n < 3) return;
+  std::vector<int> idx(n);
+  for (int i = 0; i < n; i++) idx[i] = i;
+
+  float area = 0;
+  for (int i = 0; i < n; i++) {
+    const int j = (i + 1) % n;
+    area += px[i] * pz[j] - px[j] * pz[i];
+  }
+  const bool ccw = area > 0;
+
+  int guard = 0;
+  while (static_cast<int>(idx.size()) > 3 && guard++ < n * n) {
+    bool clipped = false;
+    for (size_t k = 0; k < idx.size(); k++) {
+      const int i0 = idx[(k + idx.size() - 1) % idx.size()];
+      const int i1 = idx[k];
+      const int i2 = idx[(k + 1) % idx.size()];
+      const float ax = px[i0], az = pz[i0];
+      const float bx = px[i1], bz = pz[i1];
+      const float cx = px[i2], cz = pz[i2];
+      const float cross = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+      const bool convex = ccw ? cross > 0 : cross < 0;
+      if (!convex || std::fabs(cross) < 1e-6f) continue;
+      bool contains = false;
+      for (size_t m = 0; m < idx.size(); m++) {
+        const int p = idx[m];
+        if (p == i0 || p == i1 || p == i2) continue;
+        const float d1 = (bx - ax) * (pz[p] - az) - (bz - az) * (px[p] - ax);
+        const float d2 = (cx - bx) * (pz[p] - bz) - (cz - bz) * (px[p] - bx);
+        const float d3 = (ax - cx) * (pz[p] - cz) - (az - cz) * (px[p] - cx);
+        const bool neg = d1 < 0 || d2 < 0 || d3 < 0;
+        const bool pos = d1 > 0 || d2 > 0 || d3 > 0;
+        if (!(neg && pos)) { contains = true; break; }
+      }
+      if (contains) continue;
+      out->push_back(i0);
+      out->push_back(i1);
+      out->push_back(i2);
+      idx.erase(idx.begin() + static_cast<long>(k));
+      clipped = true;
+      break;
+    }
+    if (!clipped) break;
+  }
+  if (idx.size() == 3) {
+    out->push_back(idx[0]);
+    out->push_back(idx[1]);
+    out->push_back(idx[2]);
+  }
+}
+
+float blockTint(uint32_t id) {
+  // Stable per-building brightness variation.
+  uint32_t h = id * 2654435761u;
+  return 0.86f + ((h >> 9) & 0xFF) / 255.0f * 0.22f;
+}
+
+V3 roadTint(uint8_t cls) {
+  switch (cls) {
+    case ROAD_TRUNK: return {0.15f, 0.15f, 0.16f};
+    case ROAD_PRIMARY: return {0.16f, 0.16f, 0.17f};
+    case ROAD_SECONDARY: return {0.17f, 0.17f, 0.18f};
+    case ROAD_TERTIARY: return {0.19f, 0.19f, 0.20f};
+    case ROAD_RESIDENTIAL: return {0.22f, 0.21f, 0.20f};
+    case ROAD_SERVICE: return {0.26f, 0.24f, 0.22f};
+    default: return {0.36f, 0.34f, 0.30f};
+  }
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------- setup ----
+
+bool Renderer::loadTexture(const std::vector<uint8_t>& bytes, unsigned int* tex) {
+  if (bytes.size() < 14) { error_ = "texture too small"; return false; }
+  if (std::memcmp(bytes.data(), "PPTX0001", 8) != 0) { error_ = "texture bad magic"; return false; }
+  uint16_t w = 0, h = 0;
+  std::memcpy(&w, bytes.data() + 8, 2);
+  std::memcpy(&h, bytes.data() + 10, 2);
+  const size_t need = 14 + static_cast<size_t>(w) * h * 4;
+  if (w == 0 || h == 0 || bytes.size() < need) { error_ = "texture truncated"; return false; }
+
+  glGenTextures(1, tex);
+  glBindTexture(GL_TEXTURE_2D, *tex);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+               bytes.data() + 14);
+  glGenerateMipmap(GL_TEXTURE_2D);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  return true;
+}
+
+bool Renderer::init(const AssetLoader& loader) {
+  texProg_ = linkProgram(kTexVS, kTexFS, &error_);
+  groundProg_ = linkProgram(kGroundVS, kGroundFS, &error_);
+  waterProg_ = linkProgram(kWaterVS, kWaterFS, &error_);
+  hudProg_ = linkProgram(kHudVS, kHudFS, &error_);
+  skyProg_ = linkProgram(kSkyVS, kSkyFS, &error_);
+  pbrProg_ = linkPbrProgram(&error_);
+  shadowProg_ = linkProgram(kShadowVS, kShadowFS, &error_);
+  if (!texProg_ || !groundProg_ || !waterProg_ || !hudProg_ || !skyProg_ || !pbrProg_ || !shadowProg_) return false;
+
+  uTexMvp_ = glGetUniformLocation(texProg_, "uMVP");
+  uTexTex_ = glGetUniformLocation(texProg_, "uTex");
+  uTexCam_ = glGetUniformLocation(texProg_, "uCam");
+  uTexFog_ = glGetUniformLocation(texProg_, "uFog");
+  uTexFogColor_ = glGetUniformLocation(texProg_, "uFogColor");
+  uTexAlpha_ = glGetUniformLocation(texProg_, "uAlphaTest");
+  uTexDay_ = glGetUniformLocation(texProg_, "uDayColor");
+  uTexNight_ = glGetUniformLocation(texProg_, "uNight");
+  uTexLightVP_ = glGetUniformLocation(texProg_, "uLightVP");
+  uTexShadowTex_ = glGetUniformLocation(texProg_, "uShadowTex");
+  uGroundMvp_ = glGetUniformLocation(groundProg_, "uMVP");
+  uGroundCam_ = glGetUniformLocation(groundProg_, "uCam");
+  uGroundFog_ = glGetUniformLocation(groundProg_, "uFog");
+  uGroundFogColor_ = glGetUniformLocation(groundProg_, "uFogColor");
+  uWaterMvp_ = glGetUniformLocation(waterProg_, "uMVP");
+  uWaterCam_ = glGetUniformLocation(waterProg_, "uCam");
+  uWaterTime_ = glGetUniformLocation(waterProg_, "uTime");
+  uWaterFog_ = glGetUniformLocation(waterProg_, "uFog");
+  uWaterFogColor_ = glGetUniformLocation(waterProg_, "uFogColor");
+  uHudMvp_ = glGetUniformLocation(hudProg_, "uMVP");
+  uHudClip_ = glGetUniformLocation(hudProg_, "uClip");
+  uSkySun_ = glGetUniformLocation(skyProg_, "uSunDir");
+  uSkyAspect_ = glGetUniformLocation(skyProg_, "uAspect");
+  uSkyNight_ = glGetUniformLocation(skyProg_, "uNight");
+  uPbrMvp_ = glGetUniformLocation(pbrProg_, "uMVP");
+  uPbrModel_ = glGetUniformLocation(pbrProg_, "uModel");
+  uPbrCam_ = glGetUniformLocation(pbrProg_, "uCam");
+  uPbrSun_ = glGetUniformLocation(pbrProg_, "uSunDir");
+  uPbrDay_ = glGetUniformLocation(pbrProg_, "uDayColor");
+  uPbrFogColor_ = glGetUniformLocation(pbrProg_, "uFogColor");
+  uPbrFog_ = glGetUniformLocation(pbrProg_, "uFog");
+  uPbrNight_ = glGetUniformLocation(pbrProg_, "uNight");
+  uPbrLightVP_ = glGetUniformLocation(pbrProg_, "uLightVP");
+  uPbrNormTex_ = glGetUniformLocation(pbrProg_, "uNormTex");
+  uPbrSurfTex_ = glGetUniformLocation(pbrProg_, "uSurfTex");
+  uPbrShadowTex_ = glGetUniformLocation(pbrProg_, "uShadowTex");
+  uPbrPaint_ = glGetUniformLocation(pbrProg_, "uPaint");
+  uPbrUsePaint_ = glGetUniformLocation(pbrProg_, "uUsePaint");
+  uShadMvp_ = glGetUniformLocation(shadowProg_, "uMVP");
+
+  std::vector<uint8_t> bytes;
+  if (!loader("tex/facade_atlas.pptex", bytes)) { error_ = "missing facade atlas"; return false; }
+  if (!loadTexture(bytes, &facadeTex_)) return false;
+  bytes.clear();
+  if (!loader("tex/car_atlas.pptex", bytes)) { error_ = "missing car atlas"; return false; }
+  if (!loadTexture(bytes, &carTex_)) return false;
+  bytes.clear();
+  if (!loader("tex/tree.pptex", bytes)) { error_ = "missing tree sprite"; return false; }
+  if (!loadTexture(bytes, &treeTex_)) return false;
+  bytes.clear();
+  if (!loader("tex/actor_atlas.pptex", bytes)) { error_ = "missing actor atlas"; return false; }
+  if (!loadTexture(bytes, &actorTex_)) return false;
+
+  glGenBuffers(1, &groundVbo_);
+  glGenBuffers(1, &fullVbo_);
+  glGenBuffers(1, &hudVbo_);
+  glGenBuffers(1, &minimapVbo_);
+  glGenBuffers(1, &shadowVbo_);
+  glGenBuffers(1, &charVbo_);
+  glGenBuffers(1, &charIbo_);
+
+  // Generate & upload procedural PBR normal + surface detail maps (256x256).
+  PbrTextureMaps pbrMaps = generateProceduralPbrMaps(256);
+  auto uploadRgbaTex = [&](const std::vector<uint8_t>& rgba, unsigned int* outTex) {
+    glGenTextures(1, outTex);
+    glBindTexture(GL_TEXTURE_2D, *outTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, pbrMaps.size, pbrMaps.size, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+  };
+  uploadRgbaTex(pbrMaps.normalRGBA, &pbrNormTex_);
+  uploadRgbaTex(pbrMaps.surfaceRGBA, &pbrSurfTex_);
+
+  // 1024x1024 Real-Time Directional Sun Shadow Map FBO
+  glGenTextures(1, &shadowDepthTex_);
+  glBindTexture(GL_TEXTURE_2D, shadowDepthTex_);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, 1024, 1024, 0,
+               GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  glGenFramebuffers(1, &shadowFbo_);
+  glBindFramebuffer(GL_FRAMEBUFFER, shadowFbo_);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, shadowDepthTex_, 0);
+  {
+    GLenum none = GL_NONE;
+    glDrawBuffers(1, &none);
+    glReadBuffer(GL_NONE);
+  }
+  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+    glDeleteFramebuffers(1, &shadowFbo_);
+    shadowFbo_ = 0;
+  }
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+  // Build 3D Vehicle, Character Rig, and Environment Prop LOD0-3 libraries.
+  vehLib_.buildAll();
+  charRig_.build();
+  envLib_.buildAll();
+  uploadPbrLibraries();
+
+  const float groundQuad[3 * 4] = {
+      -3500.0f, 0.0f, -3500.0f,
+       3500.0f, 0.0f, -3500.0f,
+       3500.0f, 0.0f,  3500.0f,
+      -3500.0f, 0.0f,  3500.0f,
+  };
+  glBindBuffer(GL_ARRAY_BUFFER, groundVbo_);
+  glBufferData(GL_ARRAY_BUFFER, sizeof(groundQuad), groundQuad, GL_STATIC_DRAW);
+
+  const float fullQuad[8] = {-1, -1, 1, -1, 1, 1, -1, 1};
+  glBindBuffer(GL_ARRAY_BUFFER, fullVbo_);
+  glBufferData(GL_ARRAY_BUFFER, sizeof(fullQuad), fullQuad, GL_STATIC_DRAW);
+
+  glEnable(GL_DEPTH_TEST);
+  glDepthFunc(GL_LEQUAL);
+  glDisable(GL_CULL_FACE);
+  return true;
+}
+
+void Renderer::shutdown() {
+  for (auto& kv : chunks_) {
+    if (kv.second.vbo) glDeleteBuffers(1, &kv.second.vbo);
+  }
+  chunks_.clear();
+  if (roadVbo_) glDeleteBuffers(1, &roadVbo_);
+  if (waterVbo_) glDeleteBuffers(1, &waterVbo_);
+  if (groundVbo_) glDeleteBuffers(1, &groundVbo_);
+  if (fullVbo_) glDeleteBuffers(1, &fullVbo_);
+  for (auto& v : vehGpu_) {
+    for (int l = 0; l < LOD_COUNT; l++) {
+      deleteGpuMesh(&v.body[l]);
+      deleteGpuMesh(&v.wheel[l]);
+    }
+  }
+  vehGpu_.clear();
+  for (int p = 0; p < PROP_COUNT; p++) {
+    for (int l = 0; l < LOD_COUNT; l++) deleteGpuMesh(&propGpu_[p][l]);
+  }
+  for (auto& lm : landmarkGpu_) {
+    for (int l = 0; l < LOD_COUNT; l++) deleteGpuMesh(&lm[l]);
+  }
+  landmarkGpu_.clear();
+  deleteGpuMesh(&powerLinesGpu_);
+  deleteGpuMesh(&bridgesGpu_);
+  if (charVbo_) glDeleteBuffers(1, &charVbo_);
+  if (charIbo_) glDeleteBuffers(1, &charIbo_);
+  if (hudVbo_) glDeleteBuffers(1, &hudVbo_);
+  if (minimapVbo_) glDeleteBuffers(1, &minimapVbo_);
+  if (shadowVbo_) glDeleteBuffers(1, &shadowVbo_);
+  if (facadeTex_) glDeleteTextures(1, &facadeTex_);
+  if (carTex_) glDeleteTextures(1, &carTex_);
+  if (treeTex_) glDeleteTextures(1, &treeTex_);
+  if (actorTex_) glDeleteTextures(1, &actorTex_);
+  if (pbrNormTex_) glDeleteTextures(1, &pbrNormTex_);
+  if (pbrSurfTex_) glDeleteTextures(1, &pbrSurfTex_);
+  if (shadowDepthTex_) glDeleteTextures(1, &shadowDepthTex_);
+  if (shadowFbo_) glDeleteFramebuffers(1, &shadowFbo_);
+  shadowDepthTex_ = shadowFbo_ = 0;
+  roadVbo_ = waterVbo_ = groundVbo_ = fullVbo_ = hudVbo_ = minimapVbo_ = 0;
+  shadowVbo_ = charVbo_ = charIbo_ = 0;
+  facadeTex_ = carTex_ = treeTex_ = actorTex_ = pbrNormTex_ = pbrSurfTex_ = 0;
+}
+
+void Renderer::resize(int width, int height) {
+  width_ = width > 0 ? width : 1;
+  height_ = height > 0 ? height : 1;
+}
+
+// --------------------------------------------------------- static meshes ----
+
+bool Renderer::buildStaticGeometry(const Game& game) {
+  const MapData& map = game.map;
+
+  // Roads as ribbons.
+  Mesh roads;
+  for (size_t ri = 0; ri < map.roads.size(); ri++) {
+    const Road& rd = map.roads[ri];
+    const float half = map.roadWidth(rd.cls) * 0.5f;
+    const V3 tint = roadTint(rd.cls);
+    for (uint32_t k = 0; k + 1 < rd.ptCount; k++) {
+      const RoadPt& a = map.roadPts[rd.firstPt + k];
+      const RoadPt& b = map.roadPts[rd.firstPt + k + 1];
+      float dx = b.x - a.x, dz = b.z - a.z;
+      const float len = std::hypot(dx, dz);
+      if (len < 0.3f) continue;
+      dx /= len; dz /= len;
+      const float nx = -dz * half, nz = dx * half;
+      const float y = 0.06f;
+      roads.tri(a.x + nx, y, a.z + nz, -1, -1, a.x - nx, y, a.z - nz, -1, -1,
+                b.x - nx, y, b.z - nz, -1, -1, tint.x, tint.y, tint.z);
+      roads.tri(a.x + nx, y, a.z + nz, -1, -1, b.x - nx, y, b.z - nz, -1, -1,
+                b.x + nx, y, b.z + nz, -1, -1, tint.x, tint.y, tint.z);
+
+      // Raised 3D sidewalks & curbs on city streets
+      if (rd.cls <= ROAD_RESIDENTIAL) {
+        const float swW = 1.45f;
+        const float swH = 0.14f;
+        const float ux = nx / half, uz = nz / half;
+        for (float side : {-1.0f, 1.0f}) {
+          float ox0 = (half + 0.02f) * side;
+          float ox1 = (half + swW) * side;
+          V3 swCol = {0.52f, 0.51f, 0.48f};
+          V3 curbCol = {0.42f, 0.42f, 0.40f};
+          // Curb vertical face
+          roads.tri(a.x + ux * ox0, y, a.z + uz * ox0, -1, -1,
+                    b.x + ux * ox0, y, b.z + uz * ox0, -1, -1,
+                    b.x + ux * ox0, y + swH, b.z + uz * ox0, -1, -1,
+                    curbCol.x, curbCol.y, curbCol.z);
+          roads.tri(a.x + ux * ox0, y, a.z + uz * ox0, -1, -1,
+                    b.x + ux * ox0, y + swH, b.z + uz * ox0, -1, -1,
+                    a.x + ux * ox0, y + swH, a.z + uz * ox0, -1, -1,
+                    curbCol.x, curbCol.y, curbCol.z);
+          // Sidewalk top deck
+          roads.tri(a.x + ux * ox0, y + swH, a.z + uz * ox0, -1, -1,
+                    b.x + ux * ox0, y + swH, b.z + uz * ox0, -1, -1,
+                    b.x + ux * ox1, y + swH, b.z + uz * ox1, -1, -1,
+                    swCol.x, swCol.y, swCol.z);
+          roads.tri(a.x + ux * ox0, y + swH, a.z + uz * ox0, -1, -1,
+                    b.x + ux * ox1, y + swH, b.z + uz * ox1, -1, -1,
+                    a.x + ux * ox1, y + swH, a.z + uz * ox1, -1, -1,
+                    swCol.x, swCol.y, swCol.z);
+        }
+      }
+
+      // Double yellow center lines + dashed white lane dividers on major boulevards
+      if (rd.cls <= ROAD_PRIMARY) {
+        const float ux = nx / half, uz = nz / half;
+        for (float off : {-0.22f, 0.22f}) {
+          const float lw = 0.11f;
+          const float ox0 = off - lw, ox1 = off + lw;
+          roads.tri(a.x + ux * ox0, y + 0.012f, a.z + uz * ox0, -1, -1,
+                    b.x + ux * ox0, y + 0.012f, b.z + uz * ox0, -1, -1,
+                    b.x + ux * ox1, y + 0.012f, b.z + uz * ox1, -1, -1,
+                    0.92f, 0.74f, 0.16f);
+          roads.tri(a.x + ux * ox0, y + 0.012f, a.z + uz * ox0, -1, -1,
+                    b.x + ux * ox1, y + 0.012f, b.z + uz * ox1, -1, -1,
+                    a.x + ux * ox1, y + 0.012f, a.z + uz * ox1, -1, -1,
+                    0.92f, 0.74f, 0.16f);
+        }
+        const float laneOff = half * 0.50f;
+        const float dashStep = 9.0f;
+        for (float s = 0; s < len; s += dashStep) {
+          const float s0 = s, s1 = std::min(len, s + 3.4f);
+          const float x0 = a.x + dx * s0, z0 = a.z + dz * s0;
+          const float x1 = a.x + dx * s1, z1 = a.z + dz * s1;
+          for (float side : {-1.0f, 1.0f}) {
+            const float lo = side * laneOff - 0.10f;
+            const float hi = side * laneOff + 0.10f;
+            roads.tri(x0 + ux * lo, y + 0.012f, z0 + uz * lo, -1, -1,
+                      x1 + ux * lo, y + 0.012f, z1 + uz * lo, -1, -1,
+                      x1 + ux * hi, y + 0.012f, z1 + uz * hi, -1, -1,
+                      0.90f, 0.90f, 0.88f);
+            roads.tri(x0 + ux * lo, y + 0.012f, z0 + uz * lo, -1, -1,
+                      x1 + ux * hi, y + 0.012f, z1 + uz * hi, -1, -1,
+                      x0 + ux * hi, y + 0.012f, z0 + uz * hi, -1, -1,
+                      0.90f, 0.90f, 0.88f);
+          }
+        }
+      } else if (rd.cls <= ROAD_TERTIARY) {
+        const float dashStep = 9.0f;
+        for (float s = 0; s < len; s += dashStep) {
+          const float s0 = s, s1 = std::min(len, s + 3.4f);
+          const float x0 = a.x + dx * s0, z0 = a.z + dz * s0;
+          const float x1 = a.x + dx * s1, z1 = a.z + dz * s1;
+          const float w = 0.16f;
+          roads.tri(x0 - nx / half * w, y + 0.012f, z0 - nz / half * w, -1, -1,
+                    x1 - nx / half * w, y + 0.012f, z1 - nz / half * w, -1, -1,
+                    x1 + nx / half * w, y + 0.012f, z1 + nz / half * w, -1, -1,
+                    0.88f, 0.86f, 0.78f);
+          roads.tri(x0 - nx / half * w, y + 0.012f, z0 - nz / half * w, -1, -1,
+                    x1 + nx / half * w, y + 0.012f, z1 + nz / half * w, -1, -1,
+                    x0 + nx / half * w, y + 0.012f, z0 + nz / half * w, -1, -1,
+                    0.88f, 0.86f, 0.78f);
+        }
+      }
+    }
+  }
+  roadVerts_ = static_cast<int>(roads.vertCount());
+  glGenBuffers(1, &roadVbo_);
+  glBindBuffer(GL_ARRAY_BUFFER, roadVbo_);
+  glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(roads.v.size() * sizeof(float)),
+               roads.v.data(), GL_STATIC_DRAW);
+
+  // Water polygons.
+  Mesh water;
+  std::vector<float> px, pz;
+  for (const WaterPoly& w : map.waters) {
+    px.clear();
+    pz.clear();
+    for (uint32_t k = 0; k < w.ptCount; k++) {
+      px.push_back(map.waterPts[w.firstPt + k].x);
+      pz.push_back(map.waterPts[w.firstPt + k].z);
+    }
+    std::vector<int> tris;
+    triangulate(px, pz, &tris);
+    for (size_t t = 0; t + 2 < tris.size(); t += 3) {
+      for (int c = 0; c < 3; c++) {
+        const int i = tris[t + c];
+        water.vert(px[i], 0.10f, pz[i], 0, 0, 1, 1, 1);
+      }
+    }
+  }
+  waterVerts_ = static_cast<int>(water.vertCount());
+  glGenBuffers(1, &waterVbo_);
+  glBindBuffer(GL_ARRAY_BUFFER, waterVbo_);
+  glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(water.v.size() * sizeof(float)),
+               water.v.data(), GL_STATIC_DRAW);
+
+  // Minimap: thin bright road ribbons in world space.
+  std::vector<float> mm;
+  auto push = [&](float x, float y, float r, float g, float b, float a) {
+    mm.push_back(x); mm.push_back(y);
+    mm.push_back(r); mm.push_back(g); mm.push_back(b); mm.push_back(a);
+  };
+  for (const Road& rd : map.roads) {
+    const float half = std::max(map.roadWidth(rd.cls) * 0.5f, 3.0f);
+    V3 tint = roadTint(rd.cls);
+    if (rd.cls <= ROAD_PRIMARY) tint = {0.95f, 0.78f, 0.35f};
+    else if (rd.cls <= ROAD_TERTIARY) tint = {0.80f, 0.72f, 0.55f};
+    else tint = {0.55f, 0.58f, 0.62f};
+    for (uint32_t k = 0; k + 1 < rd.ptCount; k++) {
+      const RoadPt& a = map.roadPts[rd.firstPt + k];
+      const RoadPt& b = map.roadPts[rd.firstPt + k + 1];
+      float dx = b.x - a.x, dz = b.z - a.z;
+      const float len = std::hypot(dx, dz);
+      if (len < 0.3f) continue;
+      dx /= len; dz /= len;
+      const float nx = -dz * half, nz = dx * half;
+      push(a.x + nx, a.z + nz, tint.x, tint.y, tint.z, 1);
+      push(a.x - nx, a.z - nz, tint.x, tint.y, tint.z, 1);
+      push(b.x - nx, b.z - nz, tint.x, tint.y, tint.z, 1);
+      push(a.x + nx, a.z + nz, tint.x, tint.y, tint.z, 1);
+      push(b.x - nx, b.z - nz, tint.x, tint.y, tint.z, 1);
+      push(b.x + nx, b.z + nz, tint.x, tint.y, tint.z, 1);
+    }
+  }
+  minimapVerts_ = static_cast<int>(mm.size() / 6);
+  glBindBuffer(GL_ARRAY_BUFFER, minimapVbo_);
+  glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(mm.size() * sizeof(float)),
+               mm.data(), GL_STATIC_DRAW);
+  return true;
+}
+
+bool Renderer::buildChunk(const MapData& map, int cx, int cz, Chunk* out) {
+  Mesh mesh;
+  int count = 0;
+  const float cell = map.grid.cellSize();
+  out->x = map.grid.originX() + (cx + 0.5f) * cell;
+  out->z = map.grid.originZ() + (cz + 0.5f) * cell;
+
+  std::vector<float> px, pz;
+  map.grid.forEachInCell(cx, cz, [&](uint32_t index) {
+    const Building& b = map.buildings[index];
+    const uint32_t n = b.ptCount;
+    if (n < 3) return;
+    px.clear();
+    pz.clear();
+
+    float cxs = 0, czs = 0;
+    for (uint32_t k = 0; k < n; k++) {
+      const RoadPt& p = map.buildPts[b.firstPt + k];
+      px.push_back(p.x);
+      pz.push_back(p.z);
+      cxs += p.x;
+      czs += p.z;
+    }
+    cxs /= n;
+    czs /= n;
+
+    // Pick a facade module from the building's kind, height and a stable hash,
+    // so a street mixes shophouses, apartments and office towers.
+    uint32_t hh = index * 2654435761u;
+    hh ^= hh >> 13;
+    hh *= 2246822519u;
+    hh ^= hh >> 15;
+    int tile;
+    if (b.kind == BLD_TEMPLE) {
+      tile = 5;
+    } else if (b.kind == BLD_INDUSTRIAL) {
+      tile = 7;
+    } else if (b.height > 45.0f) {
+      tile = (hh & 1u) ? 6 : 2;
+    } else if (b.height > 20.0f) {
+      tile = (hh & 1u) ? 2 : 1;
+    } else if (b.kind == BLD_SHOP || b.kind == BLD_MARKET) {
+      tile = ((hh >> 3) & 1u) ? 3 : 0;
+    } else {
+      tile = static_cast<int>((hh >> 5) % 3u);
+      tile = tile == 0 ? 4 : (tile == 1 ? 1 : 0);
+    }
+    const float shadeBase = blockTint(index);
+    const float height = b.height;
+    const bool isTemple = b.kind == BLD_TEMPLE;
+    const bool isShop = b.kind == BLD_SHOP || b.kind == BLD_MARKET;
+
+    // Atlas is 8 columns x 2 rows: row 0 = facade modules, row 1 = materials.
+    auto tileUV = [](int t, float* u0, float* v0, float* u1, float* v1) {
+      const int col = t & 7;
+      *u0 = col * 0.125f + 0.0016f;
+      *u1 = (col + 1) * 0.125f - 0.0016f;
+      if (t < 8) {
+        *v0 = 0.5016f;
+        *v1 = 0.9984f;
+      } else {
+        *v0 = 0.0016f;
+        *v1 = 0.4984f;
+      }
+    };
+    const int kConcrete = 8, kTrim = 9, kGold = 10, kRoof = 11, kGlass = 12,
+              kMetal = 13;
+
+    // Vertical wall face pushed `off` metres along the outward normal.
+    auto face = [&](float wx0, float wz0, float wx1, float wz1, float y0, float y1,
+                    float nx, float nz, float off, int t, float lt) {
+      float u0, v0, u1, v1;
+      tileUV(t, &u0, &v0, &u1, &v1);
+      const float ax0 = wx0 + nx * off, az0 = wz0 + nz * off;
+      const float ax1 = wx1 + nx * off, az1 = wz1 + nz * off;
+      mesh.tri(ax0, y0, az0, u0, v0, ax1, y0, az1, u1, v0, ax1, y1, az1, u1, v1, lt,
+               lt, lt);
+      mesh.tri(ax0, y0, az0, u0, v0, ax1, y1, az1, u1, v1, ax0, y1, az0, u0, v1, lt,
+               lt, lt);
+    };
+    // Horizontal strip from the wall plane out to `off` at height y.
+    auto ledge = [&](float wx0, float wz0, float wx1, float wz1, float y, float nx,
+                     float nz, float off, int t, float lt) {
+      float u0, v0, u1, v1;
+      tileUV(t, &u0, &v0, &u1, &v1);
+      const float au = (u0 + u1) * 0.5f, av = (v0 + v1) * 0.5f;
+      const float ax1 = wx1 + nx * off, az1 = wz1 + nz * off;
+      const float ax0 = wx0 + nx * off, az0 = wz0 + nz * off;
+      mesh.tri(wx0, y, wz0, au, av, wx1, y, wz1, au, av, ax1, y, az1, au, av, lt, lt, lt);
+      mesh.tri(wx0, y, wz0, au, av, ax1, y, az1, au, av, ax0, y, az0, au, av, lt, lt, lt);
+    };
+    // Horizontal quad from four world corners.
+    auto cap = [&](float cx0, float cz0, float cx1, float cz1, float y, int t,
+                   float lt) {
+      float u0, v0, u1, v1;
+      tileUV(t, &u0, &v0, &u1, &v1);
+      const float au = (u0 + u1) * 0.5f, av = (v0 + v1) * 0.5f;
+      mesh.tri(cx0, y, cz0, au, av, cx1, y, cz0, au, av, cx1, y, cz1, au, av, lt, lt, lt);
+      mesh.tri(cx0, y, cz0, au, av, cx1, y, cz1, au, av, cx0, y, cz1, au, av, lt, lt, lt);
+    };
+
+    const int floors =
+        static_cast<int>(clampf(std::floor(height / 3.2f + 0.5f), 1.0f, 34.0f));
+    const float fh = height / floors;
+    const float lightTop = (0.78f + 0.22f * kSun.y) * shadeBase;
+    const float baseLight = (0.62f + 0.38f * std::max(0.0f, kSun.x)) * shadeBase;
+    const float lightDown = 0.30f * shadeBase;
+
+    for (uint32_t k = 0; k < n; k++) {
+      const uint32_t k2 = (k + 1) % n;
+      const float wx0 = px[k], wz0 = pz[k];
+      const float wx1 = px[k2], wz1 = pz[k2];
+      float ex = wx1 - wx0, ez = wz1 - wz0;
+      const float len = std::hypot(ex, ez);
+      if (len < 0.4f) continue;
+      ex /= len;
+      ez /= len;
+      float nx = -ez, nz = ex;
+      const float mx = (wx0 + wx1) * 0.5f - cxs;
+      const float mz = (wz0 + wz1) * 0.5f - czs;
+      if (nx * mx + nz * mz < 0) {
+        nx = -nx;
+        nz = -nz;
+      }
+      const float ndl = std::max(0.0f, nx * kSun.x + nz * kSun.z);
+      const float light = (0.62f + 0.38f * ndl) * shadeBase;
+      const int segs = static_cast<int>(clampf(std::ceil(len / 3.0f), 1.0f, 40.0f));
+
+      for (int sg = 0; sg < segs; sg++) {
+        const float t0 = static_cast<float>(sg) / segs;
+        const float t1 = static_cast<float>(sg + 1) / segs;
+        const float sx0 = wx0 + (wx1 - wx0) * t0, sz0 = wz0 + (wz1 - wz0) * t0;
+        const float sx1 = wx0 + (wx1 - wx0) * t1, sz1 = wz0 + (wz1 - wz0) * t1;
+        for (int f = 0; f < floors; f++) {
+          const float y0 = f * fh;
+          const float y1 = y0 + fh;
+          const float winLo = y0 + (f == 0 ? 1.1f : 0.38f);
+          const float winHi = y1 - 0.44f;
+          // Flush plinth below the window band.
+          face(sx0, sz0, sx1, sz1, y0, winLo, nx, nz, 0.0f, kConcrete, light * 0.90f);
+          // Window band, recessed 0.18 m: real depth at every floor.
+          if (winHi - winLo > 0.25f) {
+            face(sx0, sz0, sx1, sz1, winLo, winHi, nx, nz, -0.18f,
+                 f == 0 && isShop ? kGlass : tile, light);
+          }
+          // Cornice slab: the protruding edge GTA buildings all have.
+          face(sx0, sz0, sx1, sz1, winHi, y1, nx, nz, 0.22f, kTrim, light * 0.84f);
+          ledge(sx0, sz0, sx1, sz1, y1, nx, nz, 0.22f, kTrim, lightTop);
+          ledge(sx0, sz0, sx1, sz1, winHi, nx, nz, 0.22f, kTrim, lightDown);
+          if (f == 0 && isShop) {
+            // Shop awning over the pavement.
+            face(sx0, sz0, sx1, sz1, 3.10f, 3.55f, nx, nz, 1.85f, kTrim, light * 0.88f);
+            ledge(sx0, sz0, sx1, sz1, 3.55f, nx, nz, 1.85f, kTrim, lightTop);
+            ledge(sx0, sz0, sx1, sz1, 3.10f, nx, nz, 1.85f, kTrim, lightDown);
+          }
+        }
+      }
+
+      // Roof parapet: a real lip around every roof.
+      const float ph = std::min(1.0f, std::max(0.45f, fh * 0.28f));
+      face(wx0, wz0, wx1, wz1, height, height + ph, nx, nz, 0.0f, kTrim, light * 0.95f);
+      ledge(wx0, wz0, wx1, wz1, height + ph, nx, nz, 0.26f, kTrim, lightTop);
+      ledge(wx0, wz0, wx1, wz1, height + ph, nx, nz, -0.26f, kTrim, lightTop);
+    }
+
+    // Roof deck.
+    std::vector<int> tris;
+    triangulate(px, pz, &tris);
+    if (!isTemple) {
+      float u0, v0, u1, v1;
+      tileUV(kRoof, &u0, &v0, &u1, &v1);
+      for (size_t t = 0; t + 2 < tris.size(); t += 3) {
+        for (int c = 0; c < 3; c++) {
+          const int i = tris[t + c];
+          mesh.vert(px[i], height, pz[i], (u0 + u1) * 0.5f, (v0 + v1) * 0.5f,
+                    lightTop, lightTop * 0.99f, lightTop * 0.97f);
+        }
+      }
+    }
+
+    // Roof clutter so the skyline is not perfectly flat.
+    const uint32_t prop = (hh >> 7) & 3u;
+    if (!isTemple) {
+      if (prop == 0u && height > 9.0f) {
+        const float r = 1.25f, th = 2.0f;
+        const int sides = 8;
+        for (int i = 0; i < sides; i++) {
+          const float a0 = 6.2831853f * i / sides;
+          const float a1 = 6.2831853f * (i + 1) / sides;
+          const float am = (a0 + a1) * 0.5f;
+          face(cxs + std::cos(a0) * r, czs + std::sin(a0) * r,
+               cxs + std::cos(a1) * r, czs + std::sin(a1) * r, height, height + th,
+               std::cos(am), std::sin(am), 0.0f, kMetal, lightTop * 0.95f);
+        }
+        {  // tank lid
+          float u0, v0, u1, v1;
+          tileUV(kMetal, &u0, &v0, &u1, &v1);
+          for (int i = 0; i < sides; i++) {
+            const float a0 = 6.2831853f * i / sides;
+            const float a1 = 6.2831853f * (i + 1) / sides;
+            mesh.tri(cxs, height + th, czs, (u0 + u1) * 0.5f, (v0 + v1) * 0.5f,
+                     cxs + std::cos(a0) * r, height + th, czs + std::sin(a0) * r,
+                     (u0 + u1) * 0.5f, (v0 + v1) * 0.5f,
+                     cxs + std::cos(a1) * r, height + th, czs + std::sin(a1) * r,
+                     (u0 + u1) * 0.5f, (v0 + v1) * 0.5f, lightTop, lightTop,
+                     lightTop);
+          }
+        }
+      } else if (prop == 1u && height > 9.0f) {
+        // Two air-con / stair boxes.
+        const float bw = 3.6f, bd = 3.0f, bh = 1.5f;
+        const float ox = cxs + 2.0f, oz = czs - 1.5f;
+        const float x0 = ox - bw * 0.5f, x1 = ox + bw * 0.5f;
+        const float z0 = oz - bd * 0.5f, z1 = oz + bd * 0.5f;
+        face(x0, z0, x1, z0, height, height + bh, 0, -1, 0, kMetal, baseLight * 0.92f);
+        face(x1, z0, x1, z1, height, height + bh, 1, 0, 0, kMetal, baseLight * 0.75f);
+        face(x1, z1, x0, z1, height, height + bh, 0, 1, 0, kMetal, baseLight * 1.02f);
+        face(x0, z1, x0, z0, height, height + bh, -1, 0, 0, kMetal, baseLight * 0.80f);
+        cap(x0, z0, x1, z1, height + bh, kMetal, lightTop);
+      }
+    }
+
+    // Temples get stacked golden roofs and a spire.
+    if (isTemple) {
+      float yy = height;
+      float kx = 1.0f;
+      for (int tier = 0; tier < 3; tier++) {
+        const float th = 1.9f;
+        const float over = 0.85f - tier * 0.15f;
+        for (uint32_t k = 0; k < n; k++) {
+          const uint32_t k2 = (k + 1) % n;
+          float ax0 = cxs + (px[k] - cxs) * kx;
+          float az0 = czs + (pz[k] - czs) * kx;
+          float ax1 = cxs + (px[k2] - cxs) * kx;
+          float az1 = czs + (pz[k2] - czs) * kx;
+          float ex = ax1 - ax0, ez = az1 - az0;
+          const float len = std::hypot(ex, ez);
+          if (len < 0.3f) continue;
+          ex /= len;
+          ez /= len;
+          float nx = -ez, nz = ex;
+          if (nx * (ax0 - cxs) + nz * (az0 - czs) < 0) {
+            nx = -nx;
+            nz = -nz;
+          }
+          const float ndl = std::max(0.0f, nx * kSun.x + nz * kSun.z);
+          const float lt = (0.62f + 0.38f * ndl) * shadeBase;
+          face(ax0, az0, ax1, az1, yy, yy + th, nx, nz, over, kGold, lt);
+          ledge(ax0, az0, ax1, az1, yy + th, nx, nz, over, kGold, lightTop);
+        }
+        yy += th;
+        kx *= 0.80f;
+      }
+      // Spire.
+      const float sr = 0.9f;
+      for (int i = 0; i < 4; i++) {
+        const float a0 = 1.5707963f * i, a1 = 1.5707963f * (i + 1);
+        const float am = (a0 + a1) * 0.5f;
+        face(cxs + std::cos(a0) * sr, czs + std::sin(a0) * sr,
+             cxs + std::cos(a1) * sr, czs + std::sin(a1) * sr, yy, yy + 4.5f,
+             std::cos(am), std::sin(am), 0.0f, kGold, lightTop);
+      }
+    }
+    count++;
+  });
+
+  out->vertices = static_cast<int>(mesh.vertCount());
+  out->buildings = count;
+  glGenBuffers(1, &out->vbo);
+  glBindBuffer(GL_ARRAY_BUFFER, out->vbo);
+  glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(mesh.v.size() * sizeof(float)),
+               mesh.v.data(), GL_STATIC_DRAW);
+  return true;
+}
+
+// ------------------------------------------------------------- drawing ----
+
+void Renderer::drawChunks(const Game& game) {
+  drawnChunks_ = 0;
+  drawnBuildings_ = 0;
+  const MapData& map = game.map;
+  if (map.grid.empty()) return;
+  const float cell = map.grid.cellSize();
+
+  int x0, z0, x1, z1;
+  map.grid.cellRange(game.camX, game.camZ, kViewDistance, x0, z0, x1, z1);
+
+  const float fx = std::sin(game.camYaw), fz = std::cos(game.camYaw);
+  int builtThisFrame = 0;
+
+  for (int cz = z0; cz <= z1; cz++) {
+    for (int cx = x0; cx <= x1; cx++) {
+      const float wx = map.grid.originX() + (cx + 0.5f) * cell;
+      const float wz = map.grid.originZ() + (cz + 0.5f) * cell;
+      const float dx = wx - game.camX, dz = wz - game.camZ;
+      const float dist = std::hypot(dx, dz);
+      if (dist > kViewDistance) continue;
+      // Behind-camera chunks never need to be drawn.
+      if (dist > cell * 1.2f && (dx * fx + dz * fz) < -cell * 0.8f) continue;
+
+      const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(cx)) << 32) |
+                           static_cast<uint32_t>(cz);
+      auto it = chunks_.find(key);
+      if (it == chunks_.end()) {
+        if (builtThisFrame >= 4) continue;   // spread mesh building over frames
+        Chunk c;
+        if (!buildChunk(map, cx, cz, &c)) continue;
+        c.lastSeen = frame_;
+        it = chunks_.emplace(key, c).first;
+        builtThisFrame++;
+      }
+      Chunk& c = it->second;
+      c.lastSeen = frame_;
+      if (!c.vbo || c.vertices <= 0) continue;
+
+      glBindBuffer(GL_ARRAY_BUFFER, c.vbo);
+      glEnableVertexAttribArray(0);
+      glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 32, reinterpret_cast<void*>(0));
+      glEnableVertexAttribArray(1);
+      glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 32, reinterpret_cast<void*>(12));
+      glEnableVertexAttribArray(2);
+      glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 32, reinterpret_cast<void*>(20));
+      glDrawArrays(GL_TRIANGLES, 0, c.vertices);
+      drawnChunks_++;
+      drawnBuildings_ += c.buildings;
+    }
+  }
+
+  // Drop chunks that have not been seen for a while.
+  if (chunks_.size() > 700) {
+    for (auto it = chunks_.begin(); it != chunks_.end();) {
+      if (frame_ - it->second.lastSeen > 240) {
+        if (it->second.vbo) glDeleteBuffers(1, &it->second.vbo);
+        it = chunks_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+}
+
+namespace {
+CarUv asCarUv(const ActorUv& a) { return {a.u0, a.u1, a.v0, a.v1}; }
+}  // namespace
+
+void Renderer::uploadGpuMesh(const MeshData& src, GpuMesh* out) {
+  deleteGpuMesh(out);
+  if (src.empty()) return;
+  glGenBuffers(1, &out->vbo);
+  glBindBuffer(GL_ARRAY_BUFFER, out->vbo);
+  glBufferData(GL_ARRAY_BUFFER,
+               static_cast<GLsizeiptr>(src.vertices.size() * sizeof(VertexPBR)),
+               src.vertices.data(), GL_STATIC_DRAW);
+  glGenBuffers(1, &out->ibo);
+  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, out->ibo);
+  glBufferData(GL_ELEMENT_ARRAY_BUFFER,
+               static_cast<GLsizeiptr>(src.indices.size() * sizeof(uint32_t)),
+               src.indices.data(), GL_STATIC_DRAW);
+  out->indexCount = static_cast<int>(src.indices.size());
+}
+
+void Renderer::deleteGpuMesh(GpuMesh* m) {
+  if (m->vbo) glDeleteBuffers(1, &m->vbo);
+  if (m->ibo) glDeleteBuffers(1, &m->ibo);
+  m->vbo = 0;
+  m->ibo = 0;
+  m->indexCount = 0;
+}
+
+void Renderer::uploadPbrLibraries() {
+  vehGpu_.resize(vehLib_.count());
+  for (int i = 0; i < vehLib_.count(); i++) {
+    const VehicleAsset& a = vehLib_.get(i);
+    for (int l = 0; l < LOD_COUNT; l++) {
+      uploadGpuMesh(a.body.lods[l], &vehGpu_[i].body[l]);
+      uploadGpuMesh(a.wheel.lods[l], &vehGpu_[i].wheel[l]);
+    }
+  }
+  for (int p = 0; p < PROP_COUNT; p++) {
+    for (int l = 0; l < LOD_COUNT; l++) {
+      uploadGpuMesh(envLib_.getProp(static_cast<PropKind>(p)).lods[l], &propGpu_[p][l]);
+    }
+  }
+}
+
+void Renderer::drawGpuMesh(const GpuMesh& m, const M4& model, const M4& vp) {
+  if (m.indexCount <= 0) return;
+  glUniformMatrix4fv(uPbrMvp_, 1, GL_FALSE, vp.m);
+  glUniformMatrix4fv(uPbrModel_, 1, GL_FALSE, model.m);
+  glBindBuffer(GL_ARRAY_BUFFER, m.vbo);
+  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m.ibo);
+  const GLsizei stride = sizeof(VertexPBR);
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(0));
+  glEnableVertexAttribArray(1);
+  glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(12));
+  glEnableVertexAttribArray(2);
+  glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(24));
+  glEnableVertexAttribArray(3);
+  glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(32));
+  glEnableVertexAttribArray(4);
+  glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(44));
+  glDrawElements(GL_TRIANGLES, m.indexCount, GL_UNSIGNED_INT, nullptr);
+}
+
+
+void Renderer::renderShadowPass(const Game& game, const M4& lightVP) {
+  if (!shadowFbo_ || !envPopulated_) return;
+  glBindFramebuffer(GL_FRAMEBUFFER, shadowFbo_);
+  glViewport(0, 0, 1024, 1024);
+  glClear(GL_DEPTH_BUFFER_BIT);
+  glUseProgram(shadowProg_);
+  glEnableVertexAttribArray(0);
+
+  auto drawDepth = [&](const GpuMesh& m, const M4& model) {
+    if (m.indexCount <= 0) return;
+    M4 mvp = matMul(lightVP, model);
+    glUniformMatrix4fv(uShadMvp_, 1, GL_FALSE, mvp.m);
+    glBindBuffer(GL_ARRAY_BUFFER, m.vbo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m.ibo);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(VertexPBR), nullptr);
+    glDrawElements(GL_TRIANGLES, m.indexCount, GL_UNSIGNED_INT, nullptr);
+  };
+
+  for (size_t i = 0; i < landmarkLib_.instances().size(); i++) {
+    const auto& lm = landmarkLib_.instances()[i];
+    float dx = lm.worldPos.x - game.px, dz = lm.worldPos.z - game.pz;
+    if (dx * dx + dz * dz > 160.0f * 160.0f) continue;
+    drawDepth(landmarkGpu_[i][LOD1], matMul(matTranslate(lm.worldPos), matRotY(lm.yaw)));
+  }
+  for (const auto& p : propInstances_) {
+    float dx = p.pos.x - game.px, dz = p.pos.z - game.pz;
+    if (dx * dx + dz * dz > 85.0f * 85.0f) continue;
+    drawDepth(propGpu_[p.kind][LOD1],
+              matMul(matTranslate(p.pos), matMul(matRotY(p.yaw), matScale(v3(p.scale, p.scale, p.scale)))));
+  }
+  auto drawVehDepth = [&](int modelId, float x, float z, float heading) {
+    float dx = x - game.px, dz = z - game.pz;
+    if (dx * dx + dz * dz > 100.0f * 100.0f) return;
+    int mIdx = (modelId >= 0 && modelId < vehLib_.count()) ? modelId : 0;
+    drawDepth(vehGpu_[mIdx].body[LOD1], matMul(matTranslate(v3(x, 0, z)), matRotY(heading)));
+  };
+  if (game.onFoot) drawVehDepth(game.model, game.carX, game.carZ, game.carHeading);
+  else drawVehDepth(game.model, game.px, game.pz, game.heading);
+  for (const auto& c : game.traffic) drawVehDepth(c.model, c.x, c.z, c.heading);
+
+  glDisableVertexAttribArray(0);
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glViewport(0, 0, width_, height_);
+}
+
+void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp, const M4& lightVP, float night,
+                            const V3& sunDir, const V3& dayColor, const V3& fogColor,
+                            float timeSeconds) {
+  if (!envPopulated_) {
+    landmarkLib_.buildAll(game);
+    landmarkGpu_.resize(landmarkLib_.instances().size());
+    for (size_t i = 0; i < landmarkLib_.instances().size(); i++) {
+      for (int l = 0; l < LOD_COUNT; l++) {
+        uploadGpuMesh(landmarkLib_.instances()[i].lodGroup.lods[l], &landmarkGpu_[i][l]);
+      }
+    }
+    MeshData powerLines, bridges;
+    envLib_.populateFromMap(game.map, propInstances_, powerLines, bridges);
+    uploadGpuMesh(powerLines, &powerLinesGpu_);
+    uploadGpuMesh(bridges, &bridgesGpu_);
+    envPopulated_ = true;
+  }
+
+  glUseProgram(pbrProg_);
+  glUniformMatrix4fv(uPbrLightVP_, 1, GL_FALSE, lightVP.m);
+  glUniform1f(uPbrUsePaint_, 0.0f);
+  glUniform3f(uPbrPaint_, 1.0f, 1.0f, 1.0f);
+  glUniform3f(uPbrCam_, game.camX, game.camY, game.camZ);
+  glUniform3f(uPbrSun_, sunDir.x, sunDir.y, sunDir.z);
+  glUniform3f(uPbrDay_, dayColor.x, dayColor.y, dayColor.z);
+  glUniform3f(uPbrFogColor_, fogColor.x, fogColor.y, fogColor.z);
+  glUniform1f(uPbrFog_, kFogDensity);
+  glUniform1f(uPbrNight_, night);
+
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, pbrNormTex_);
+  glUniform1i(uPbrNormTex_, 0);
+  glActiveTexture(GL_TEXTURE1);
+  glBindTexture(GL_TEXTURE_2D, pbrSurfTex_);
+  glUniform1i(uPbrSurfTex_, 1);
+  glActiveTexture(GL_TEXTURE2);
+  glBindTexture(GL_TEXTURE_2D, shadowDepthTex_);
+  glUniform1i(uPbrShadowTex_, 2);
+
+  const M4 ident = matIdentity();
+  drawGpuMesh(bridgesGpu_, ident, vp);
+  drawGpuMesh(powerLinesGpu_, ident, vp);
+
+  // 1. Phnom Penh 3D Landmarks with automatic LOD0-LOD3
+  for (size_t i = 0; i < landmarkLib_.instances().size(); i++) {
+    const auto& lm = landmarkLib_.instances()[i];
+    float dx = lm.worldPos.x - game.camX;
+    float dz = lm.worldPos.z - game.camZ;
+    float dist = std::sqrt(dx * dx + dz * dz);
+    if (dist > 2200.0f) continue;
+    int lod = lm.lodGroup.selectLOD(dist);
+    M4 model = matMul(matTranslate(lm.worldPos), matRotY(lm.yaw));
+    drawGpuMesh(landmarkGpu_[i][lod], model, vp);
+  }
+
+  // 2. 3D Trees & Street Furniture with LOD0-LOD3 & distance culling
+  for (const auto& p : propInstances_) {
+    float dx = p.pos.x - game.camX;
+    float dz = p.pos.z - game.camZ;
+    float dist2 = dx * dx + dz * dz;
+    if (dist2 > 280.0f * 280.0f) continue;
+    float dist = std::sqrt(dist2);
+    int lod = envLib_.getProp(p.kind).selectLOD(dist);
+    M4 model = matMul(matTranslate(p.pos), matMul(matRotY(p.yaw), matScale(v3(p.scale, p.scale, p.scale))));
+    drawGpuMesh(propGpu_[p.kind][lod], model, vp);
+  }
+
+  // 3. Player & Traffic 3D Vehicles + Separate Animated Wheels (LOD0-LOD3)
+  auto drawVehicle = [&](int modelId, float x, float z, float heading, float steerAng, float spinAng) {
+    float dx = x - game.camX, dz = z - game.camZ;
+    float dist = std::sqrt(dx * dx + dz * dz);
+    if (dist > 340.0f) return;
+    int mIdx = (modelId >= 0 && modelId < vehLib_.count()) ? modelId : 0;
+    const VehicleAsset& va = vehLib_.get(mIdx);
+    int lod = va.body.selectLOD(dist);
+    M4 carMat = matMul(matTranslate(v3(x, 0.0f, z)), matRotY(heading));
+    drawGpuMesh(vehGpu_[mIdx].body[lod], carMat, vp);
+
+    int wLod = std::min(lod, static_cast<int>(LOD2));
+    for (const auto& wm : va.wheels) {
+      M4 wMat = matMul(carMat, matTranslate(wm.offset));
+      if (wm.steerable && std::fabs(steerAng) > 0.001f) {
+        wMat = matMul(wMat, matRotY(steerAng));
+      }
+      wMat = matMul(wMat, matRotX(spinAng));
+      drawGpuMesh(vehGpu_[mIdx].wheel[wLod], wMat, vp);
+    }
+  };
+
+  static const V3 kCarPalette[] = {
+      {0.92f, 0.93f, 0.95f},  // Pearl White
+      {0.10f, 0.11f, 0.13f},  // Obsidian Black
+      {0.64f, 0.67f, 0.72f},  // Metallic Silver
+      {0.12f, 0.24f, 0.48f},  // Deep Navy
+      {0.76f, 0.12f, 0.14f},  // Crimson Red (Tuk-Tuk / Sport)
+      {0.78f, 0.66f, 0.40f},  // Champagne Gold
+      {0.22f, 0.24f, 0.27f},  // Charcoal Metallic
+  };
+  auto setVehPaint = [&](int modelId, size_t idx) {
+    V3 col = kCarPalette[idx % 7];
+    if (modelId == VEH_TUKTUK) col = kCarPalette[4];  // always red, like the Phnom Penh reference
+    else if (modelId == VEH_BUS) col = {0.14f, 0.42f, 0.78f};
+    glUniform1f(uPbrUsePaint_, 1.0f);
+    glUniform3f(uPbrPaint_, col.x, col.y, col.z);
+  };
+
+  float playerSpin = game.distanceDriven / 0.39f;
+  setVehPaint(game.model, 4);  // Red Cambodian Tuk-Tuk / vehicle
+  if (game.onFoot) {
+    drawVehicle(game.model, game.carX, game.carZ, game.carHeading, 0.0f, playerSpin);
+  } else {
+    drawVehicle(game.model, game.px, game.pz, game.heading, hud.steer * 0.45f, playerSpin);
+  }
+  for (size_t i = 0; i < game.traffic.size(); i++) {
+    const auto& c = game.traffic[i];
+    setVehPaint(c.model, i);
+    float cSpin = (c.s * c.dir) / 0.35f;
+    drawVehicle(c.model, c.x, c.z, c.heading, 0.0f, cSpin);
+  }
+  glUniform1f(uPbrUsePaint_, 0.0f);
+
+  // 4. Rigged & Animated 3D Pedestrians + Riders + Player (On-Foot or Driving)
+  charBatch_.clear();
+  if (game.onFoot) {
+    CharAnimState pState = ANIM_IDLE;
+    if (game.swimming) pState = ANIM_SWIM;
+    else if (game.py > 0.05f) pState = ANIM_JUMP;
+    else if (std::fabs(game.speed) > 4.2f) pState = ANIM_RUN;
+    else if (std::fabs(game.speed) > 0.25f) pState = ANIM_WALK;
+    M4 pRoot = matMul(matTranslate(v3(game.px, game.py, game.pz)), matRotY(game.heading));
+    // Black Cambodia jacket + blue jeans (matching GTA Phnom Penh look)
+    charRig_.emitPosedMesh(charBatch_, LOD0, pState, game.walkPhase, pRoot,
+                           {0.10f, 0.11f, 0.13f}, {0.16f, 0.26f, 0.46f});
+  } else {
+    M4 drvRoot = matMul(matTranslate(v3(game.px - std::cos(game.heading) * 0.36f, 0.48f,
+                                        game.pz + std::sin(game.heading) * 0.36f)),
+                        matRotY(game.heading));
+    charRig_.emitPosedMesh(charBatch_, LOD1, ANIM_DRIVE, timeSeconds, drvRoot,
+                           {0.10f, 0.11f, 0.13f}, {0.16f, 0.26f, 0.46f});
+  }
+  // Traffic motorcycle & tuk-tuk 3D riders
+  for (size_t i = 0; i < game.traffic.size(); i++) {
+    const auto& c = game.traffic[i];
+    if (c.model != VEH_MOTO && c.model != VEH_TUKTUK) continue;
+    float dx = c.x - game.camX, dz = c.z - game.camZ;
+    if (dx * dx + dz * dz > 110.0f * 110.0f) continue;
+    float fwdOff = (c.model == VEH_TUKTUK) ? 0.35f : -0.15f;
+    M4 rRoot = matMul(matTranslate(v3(c.x + std::sin(c.heading) * fwdOff, 0.68f,
+                                      c.z + std::cos(c.heading) * fwdOff)),
+                      matRotY(c.heading));
+    charRig_.emitPosedMesh(charBatch_, LOD2, ANIM_DRIVE, timeSeconds, rRoot,
+                           {0.18f, 0.32f, 0.56f}, {0.14f, 0.16f, 0.22f});
+  }
+
+  for (size_t i = 0; i < game.peds.size(); i++) {
+    const auto& p = game.peds[i];
+    float dx = p.x - game.camX, dz = p.z - game.camZ;
+    float dist = std::sqrt(dx * dx + dz * dz);
+    if (dist > 160.0f) continue;
+    int lod = dist < 30.0f ? LOD0 : (dist < 75.0f ? LOD1 : LOD2);
+    CharAnimState st = p.speed > 2.4f ? ANIM_RUN : ANIM_WALK;
+    M4 pRoot = matMul(matTranslate(v3(p.x, 0.0f, p.z)), matRotY(p.heading));
+    V3 shirtCol = (i % 3 == 0) ? v3(0.75f, 0.25f, 0.20f)
+                : (i % 3 == 1) ? v3(0.20f, 0.48f, 0.68f)
+                               : v3(0.84f, 0.78f, 0.24f);
+    charRig_.emitPosedMesh(charBatch_, lod, st, p.phase, pRoot, shirtCol, {0.16f, 0.18f, 0.24f});
+  }
+  if (!charBatch_.empty()) {
+    glUniformMatrix4fv(uPbrMvp_, 1, GL_FALSE, vp.m);
+    glUniformMatrix4fv(uPbrModel_, 1, GL_FALSE, ident.m);
+    glBindBuffer(GL_ARRAY_BUFFER, charVbo_);
+    glBufferData(GL_ARRAY_BUFFER,
+                 static_cast<GLsizeiptr>(charBatch_.vertices.size() * sizeof(VertexPBR)),
+                 charBatch_.vertices.data(), GL_DYNAMIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, charIbo_);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER,
+                 static_cast<GLsizeiptr>(charBatch_.indices.size() * sizeof(uint32_t)),
+                 charBatch_.indices.data(), GL_DYNAMIC_DRAW);
+    const GLsizei stride = sizeof(VertexPBR);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(0));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(12));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(24));
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(32));
+    glEnableVertexAttribArray(4);
+    glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(44));
+    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(charBatch_.indices.size()),
+                   GL_UNSIGNED_INT, nullptr);
+  }
+  glDisableVertexAttribArray(4);
+  glDisableVertexAttribArray(3);
+  glDisableVertexAttribArray(2);
+  glDisableVertexAttribArray(1);
+  glDisableVertexAttribArray(0);
+  glActiveTexture(GL_TEXTURE0);
+}
+
+void Renderer::buildShadowVertices(const Game& game) {
+  shadowVerts_.clear();
+  auto blob = [&](float cx, float cz, float heading, float halfLen, float halfWid) {
+    const float s = std::sin(heading), c = std::cos(heading);
+    // forward = (sin, cos), right = (cos, -sin)
+    const float fx = s * halfLen, fz = c * halfLen;
+    const float gx = c * halfWid, gz = -s * halfWid;
+    const float y = 0.075f;
+    const float ax = cx - fx - gx, az = cz - fz - gz;
+    const float bx = cx - fx + gx, bz = cz - fz + gz;
+    const float dx = cx + fx + gx, dz = cz + fz + gz;
+    const float ex = cx + fx - gx, ez = cz + fz - gz;
+    auto v = [&](float x, float z) {
+      shadowVerts_.push_back(x);
+      shadowVerts_.push_back(y);
+      shadowVerts_.push_back(z);
+      shadowVerts_.push_back(-1.0f);
+      shadowVerts_.push_back(-0.55f);   // negative v encodes the alpha
+      shadowVerts_.push_back(0.05f);
+      shadowVerts_.push_back(0.05f);
+      shadowVerts_.push_back(0.06f);
+    };
+    v(ax, az); v(bx, bz); v(dx, dz);
+    v(ax, az); v(dx, dz); v(ex, ez);
+  };
+
+  const VehicleDims pd = vehicleDims(game.model);
+  if (game.onFoot) {
+    blob(game.px, game.pz, game.heading, 0.38f, 0.38f);
+    blob(game.carX, game.carZ, game.carHeading, pd.length * 0.5f + 0.15f, pd.width * 0.5f + 0.15f);
+  } else {
+    blob(game.px, game.pz, game.heading, pd.length * 0.5f + 0.15f, pd.width * 0.5f + 0.15f);
+  }
+  for (const TrafficCar& t : game.traffic) {
+    const VehicleDims d = vehicleDims(t.model);
+    blob(t.x, t.z, t.heading, d.length * 0.5f + 0.15f, d.width * 0.5f + 0.15f);
+  }
+  for (const Pedestrian& p : game.peds) {
+    const float dx = p.x - game.camX, dz = p.z - game.camZ;
+    if (dx * dx + dz * dz > 190.0f * 190.0f) continue;
+    blob(p.x, p.z, p.heading, 0.34f, 0.34f);
+  }
+}
+
+namespace {
+
+// Tiny 3x5 pixel font: five rows per glyph, bit 0 = left column.
+static const unsigned char kFont3x5[][5] = {
+  {2,5,7,5,5},
+  {3,5,3,5,3},
+  {6,1,1,1,6},
+  {3,5,5,5,3},
+  {7,1,3,1,7},
+  {7,1,3,1,1},
+  {6,1,5,5,6},
+  {5,5,7,5,5},
+  {7,2,2,2,7},
+  {4,4,4,5,2},
+  {5,5,3,5,5},
+  {1,1,1,1,7},
+  {5,7,7,5,5},
+  {5,3,7,2,5},
+  {2,5,5,5,2},
+  {3,5,3,1,1},
+  {2,5,5,3,6},
+  {3,5,3,5,5},
+  {6,1,2,4,3},
+  {7,2,2,2,2},
+  {5,5,5,5,7},
+  {5,5,5,5,2},
+  {5,5,7,7,5},
+  {5,5,2,5,5},
+  {5,5,2,2,2},
+  {7,4,2,1,7},
+  {4,4,2,1,1},
+  {0,0,7,0,0},
+  {0,0,0,0,2},
+  {0,2,0,2,0},
+  {0,0,0,0,0},
+  {2,3,2,2,7},
+  {3,4,2,1,7},
+  {3,4,2,4,3},
+  {5,5,7,4,4},
+  {7,1,3,4,3},
+  {6,1,7,5,7},
+  {7,4,2,2,2},
+  {7,5,7,5,7},
+  {7,5,7,4,3},
+  {7,5,5,5,7}
+};
+static const char kFontChars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ/-.: 1234567890";
+
+int glyphIndex(char c) {
+  if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+  for (int i = 0; kFontChars[i]; ++i) {
+    if (kFontChars[i] == c) return i;
+  }
+  return -1;
+}
+
+}  // namespace
+
+void Renderer::buildHud(const Game& game, const HudState& hud) {
+  hudVerts_.clear();
+  const float ax = aspect();
+
+  // Direct NDC quad (x is already in NDC).
+  auto quadN = [&](float x, float y, float w, float h, float r, float g, float b, float a) {
+    const float x1 = x + w, y1 = y + h;
+    const float px[6] = {x, x1, x1, x, x1, x};
+    const float py[6] = {y, y, y1, y, y1, y1};
+    for (int i = 0; i < 6; i++) {
+      hudVerts_.push_back(px[i]);
+      hudVerts_.push_back(py[i]);
+      hudVerts_.push_back(r);
+      hudVerts_.push_back(g);
+      hudVerts_.push_back(b);
+      hudVerts_.push_back(a);
+    }
+  };
+  // Triangle in height units (x scaled by the aspect so shapes stay square).
+  auto tri = [&](float x0, float y0, float x1, float y1, float x2, float y2, float r,
+                 float g, float b, float a) {
+    const float px[3] = {x0 / ax, x1 / ax, x2 / ax};
+    const float py[3] = {y0, y1, y2};
+    for (int i = 0; i < 3; i++) {
+      hudVerts_.push_back(px[i]);
+      hudVerts_.push_back(py[i]);
+      hudVerts_.push_back(r);
+      hudVerts_.push_back(g);
+      hudVerts_.push_back(b);
+      hudVerts_.push_back(a);
+    }
+  };
+  auto quad = [&](float x, float y, float w, float h, float r, float g, float b, float a) {
+    quadN(x / ax, y, w / ax, h, r, g, b, a);
+  };
+  auto disc = [&](float cx, float cy, float rad, float r, float g, float b, float a,
+                  int seg = 20) {
+    for (int i = 0; i < seg; i++) {
+      const float t0 = 6.2831853f * i / seg, t1 = 6.2831853f * (i + 1) / seg;
+      tri(cx, cy, cx + std::cos(t0) * rad, cy + std::sin(t0) * rad,
+          cx + std::cos(t1) * rad, cy + std::sin(t1) * rad, r, g, b, a);
+    }
+  };
+  // Annulus sector between angles a0..a1 (radians, counter-clockwise).
+  auto arc = [&](float cx, float cy, float r0, float r1, float a0, float a1, float r,
+                 float g, float b, float a) {
+    const int seg = 40;
+    for (int i = 0; i < seg; i++) {
+      const float t0 = a0 + (a1 - a0) * i / seg, t1 = a0 + (a1 - a0) * (i + 1) / seg;
+      const float c0 = std::cos(t0), s0 = std::sin(t0);
+      const float c1 = std::cos(t1), s1 = std::sin(t1);
+      const float xi0 = cx + c0 * r0, yi0 = cy + s0 * r0;
+      const float xo0 = cx + c0 * r1, yo0 = cy + s0 * r1;
+      const float xi1 = cx + c1 * r0, yi1 = cy + s1 * r0;
+      const float xo1 = cx + c1 * r1, yo1 = cy + s1 * r1;
+      tri(xi0, yi0, xo0, yo0, xo1, yo1, r, g, b, a);
+      tri(xi0, yi0, xo1, yo1, xi1, yi1, r, g, b, a);
+    }
+  };
+  auto star = [&](float cx, float cy, float rad, float r, float g, float b, float a) {
+    float px[10], py[10];
+    for (int i = 0; i < 10; i++) {
+      const float ang = 1.5707963f + 6.2831853f * i / 10.0f;
+      const float rr = (i & 1) ? rad * 0.44f : rad;
+      px[i] = cx + std::cos(ang) * rr;
+      py[i] = cy + std::sin(ang) * rr;
+    }
+    for (int i = 0; i < 10; i++) {
+      const int j = (i + 1) % 10;
+      tri(cx, cy, px[i], py[i], px[j], py[j], r, g, b, a);
+    }
+  };
+  auto text = [&](const char* s, float x, float y, float px, float r, float g, float b,
+                  float a) {
+    for (const char* p = s; *p; ++p) {
+      const int gi = glyphIndex(*p);
+      if (gi < 0) {
+        x += px * 4.0f;
+        continue;
+      }
+      for (int row = 0; row < 5; row++) {
+        for (int col = 0; col < 3; col++) {
+          if (kFont3x5[gi][row] & (1u << col)) {
+            quad(x + col * px, y + (4 - row) * px, px * 0.86f, px * 0.86f, r, g, b, a);
+          }
+        }
+      }
+      x += px * 4.0f;
+    }
+  };
+  auto textWidth = [&](const char* s, float px) {
+    int n = 0;
+    for (const char* p = s; *p; ++p) n++;
+    return n * px * 4.0f;
+  };
+
+  static const unsigned char kSeg[10] = {0x3F, 0x06, 0x5B, 0x4F, 0x66,
+                                         0x6D, 0x7D, 0x07, 0x7F, 0x6F};
+  auto seg = [&](int digit, float x, float y, float w, float h, float cr, float cg,
+                 float cb, float ca) {
+    const unsigned char sg = kSeg[digit % 10];
+    const float t = w * 0.20f;
+    if (sg & 0x01) quad(x + t, y + h - t, w - 2 * t, t, cr, cg, cb, ca);
+    if (sg & 0x02) quad(x + w - t, y + h * 0.5f, t, h * 0.5f - t, cr, cg, cb, ca);
+    if (sg & 0x04) quad(x + w - t, y, t, h * 0.5f - t, cr, cg, cb, ca);
+    if (sg & 0x08) quad(x + t, y, w - 2 * t, t, cr, cg, cb, ca);
+    if (sg & 0x10) quad(x, y, t, h * 0.5f - t, cr, cg, cb, ca);
+    if (sg & 0x20) quad(x, y + h * 0.5f, t, h * 0.5f - t, cr, cg, cb, ca);
+    if (sg & 0x40) quad(x + t, y + h * 0.5f - t * 0.5f, w - 2 * t, t, cr, cg, cb, ca);
+  };
+  auto panel = [&](float x, float y, float w, float h, float cr, float cg, float cb,
+                   float ca) {
+    quad(x, y, w, h, cr, cg, cb, ca);
+    disc(x + h * 0.5f, y + h * 0.5f, h * 0.5f, cr, cg, cb, ca, 10);
+    disc(x + w - h * 0.5f, y + h * 0.5f, h * 0.5f, cr, cg, cb, ca, 10);
+  };
+
+  // ---------------- left controls: walking joystick vs driving steering buttons ----------------
+  if (game.onFoot) {
+    const float px0 = -ax + 0.34f, py0 = -0.58f, pr = 0.215f;
+    disc(px0, py0, pr * 1.04f, 0.04f, 0.05f, 0.06f, 0.45f, 28);
+    disc(px0, py0, pr, 0.10f, 0.12f, 0.14f, 0.38f, 28);
+    arc(px0, py0, pr * 0.90f, pr, 0.0f, 6.2831853f, 0.85f, 0.88f, 0.92f, 0.65f);
+    const float knobX = px0 + hud.steer * pr * 0.44f;
+    const float knobY = py0 + clampf(game.speed / 6.8f, -1.0f, 1.0f) * pr * 0.38f;
+    disc(knobX, knobY, pr * 0.42f, 0.88f, 0.90f, 0.94f, 0.62f, 20);
+    // 4-way directional chevrons for walking
+    tri(px0 - pr * 0.76f, py0, px0 - pr * 0.48f, py0 + pr * 0.18f, px0 - pr * 0.48f,
+        py0 - pr * 0.18f, 0.96f, 0.97f, 1.0f, 0.88f);
+    tri(px0 + pr * 0.76f, py0, px0 + pr * 0.48f, py0 + pr * 0.18f, px0 + pr * 0.48f,
+        py0 - pr * 0.18f, 0.96f, 0.97f, 1.0f, 0.88f);
+    tri(px0, py0 + pr * 0.76f, px0 - pr * 0.18f, py0 + pr * 0.48f, px0 + pr * 0.18f,
+        py0 + pr * 0.48f, 0.96f, 0.97f, 1.0f, 0.88f);
+    tri(px0, py0 - pr * 0.76f, px0 - pr * 0.18f, py0 - pr * 0.48f, px0 + pr * 0.18f,
+        py0 - pr * 0.48f, 0.96f, 0.97f, 1.0f, 0.88f);
+  } else {
+    // Driving mode: dedicated Left / Right steering buttons
+    const float lx = -ax + 0.23f, rx = -ax + 0.58f, sy = -0.60f, sr = 0.155f;
+    const bool leftHeld = hud.steer < -0.15f;
+    const bool rightHeld = hud.steer > 0.15f;
+    disc(lx, sy, sr * 1.05f, 0.03f, 0.04f, 0.05f, 0.50f, 24);
+    disc(lx, sy, sr, leftHeld ? 0.28f : 0.12f, leftHeld ? 0.62f : 0.14f,
+         leftHeld ? 0.95f : 0.18f, 0.78f, 24);
+    arc(lx, sy, sr * 0.88f, sr, 0.0f, 6.2831853f, 0.88f, 0.92f, 0.98f, 0.78f);
+    tri(lx - sr * 0.40f, sy, lx + sr * 0.22f, sy + sr * 0.34f, lx + sr * 0.22f,
+        sy - sr * 0.34f, 1, 1, 1, 0.96f);
+
+    disc(rx, sy, sr * 1.05f, 0.03f, 0.04f, 0.05f, 0.50f, 24);
+    disc(rx, sy, sr, rightHeld ? 0.28f : 0.12f, rightHeld ? 0.62f : 0.14f,
+         rightHeld ? 0.95f : 0.18f, 0.78f, 24);
+    arc(rx, sy, sr * 0.88f, sr, 0.0f, 6.2831853f, 0.88f, 0.92f, 0.98f, 0.78f);
+    tri(rx + sr * 0.40f, sy, rx - sr * 0.22f, sy + sr * 0.34f, rx - sr * 0.22f,
+        sy - sr * 0.34f, 1, 1, 1, 0.96f);
+    text("STEER", (lx + rx) * 0.5f - textWidth("STEER", 0.0052f) * 0.5f,
+         sy - sr - 0.046f, 0.0052f, 1, 1, 1, 0.92f);
+  }
+
+  // ---------------- speedometer (bottom-right beside BRAKE/GAS, matching GTA layout) ----------------
+  if (!game.onFoot) {
+    const float kmh = std::fabs(game.speedKmh());
+    const float frac = clampf(kmh / 160.0f, 0.0f, 1.0f);
+    const float sx = ax - 0.96f, sy = -0.68f, sr = 0.165f;
+    disc(sx, sy, sr * 1.10f, 0.03f, 0.04f, 0.05f, 0.65f, 24);
+    disc(sx, sy, sr * 0.99f, 0.09f, 0.10f, 0.12f, 0.80f, 24);
+    const float a0 = 3.665f, a1 = -0.524f;
+    arc(sx, sy, sr * 0.74f, sr * 0.94f, a0, a1, 0.16f, 0.17f, 0.19f, 0.95f);
+    const float ar0 = a0 + (a1 - a0) * 0.82f;
+    arc(sx, sy, sr * 0.74f, sr * 0.94f, ar0, a1, 0.86f, 0.16f, 0.14f, 0.95f);
+    const float af = a0 + (a1 - a0) * frac;
+    const float cR = frac < 0.55f ? 0.30f : (frac < 0.8f ? 0.98f : 0.95f);
+    const float cG = frac < 0.55f ? 0.90f : (frac < 0.8f ? 0.78f : 0.24f);
+    arc(sx, sy, sr * 0.74f, sr * 0.94f, a0, af, cR, cG, 0.32f, 1.0f);
+    {
+      const float cn = std::cos(af), sn = std::sin(af);
+      tri(sx + cn * sr * 0.64f, sy + sn * sr * 0.64f,
+          sx + cn * sr * 0.28f - sn * 0.009f, sy + sn * sr * 0.28f + cn * 0.009f,
+          sx + cn * sr * 0.28f + sn * 0.009f, sy + sn * sr * 0.28f - cn * 0.009f,
+          1.0f, 0.22f, 0.16f, 0.98f);
+      disc(sx, sy, sr * 0.12f, 0.90f, 0.90f, 0.94f, 0.95f, 14);
+    }
+    int value = static_cast<int>(kmh + 0.5f);
+    if (value > 999) value = 999;
+    {
+      const float dw = 0.025f, dh = 0.042f, gap = 0.007f;
+      const int digits = value >= 100 ? 3 : (value >= 10 ? 2 : 1);
+      const float total = digits * dw + (digits - 1) * gap;
+      int v = value;
+      for (int i = 0; i < digits; i++) {
+        seg(v % 10, sx - total * 0.5f + (digits - 1 - i) * (dw + gap), sy + 0.026f,
+            dw, dh, 1, 1, 1, 0.98f);
+        v /= 10;
+      }
+      text("KM/H", sx - textWidth("KM/H", 0.0062f) * 0.5f, sy - 0.056f, 0.0062f,
+           0.80f, 0.84f, 0.88f, 0.95f);
+    }
+    {
+      const float fw = 0.26f, fx = sx - fw * 0.5f, fy = sy - 0.120f;
+      quad(fx - 0.008f, fy - 0.008f, fw + 0.016f, 0.034f, 0.03f, 0.04f, 0.05f, 0.65f);
+      const float fuel = clampf(game.fuel, 0.0f, 1.0f);
+      quad(fx, fy, fw, 0.018f, 0.10f, 0.11f, 0.12f, 0.85f);
+      quad(fx, fy, fw * fuel, 0.018f, fuel < 0.22f ? 0.95f : 0.28f,
+           fuel < 0.22f ? 0.25f : 0.88f, 0.30f, 0.95f);
+    }
+  }
+
+  // ---------------- action buttons (bottom-right: walking vs driving) ----------------
+  if (game.onFoot) {
+    // Walking mode: SPRINT, JUMP, and CAR (only shown when near a vehicle)
+    const float gx = ax - 0.25f, gy = -0.60f, gr = 0.165f;
+    disc(gx, gy, gr * 1.06f, 0.02f, 0.04f, 0.03f, 0.50f, 24);
+    disc(gx, gy, gr, hud.gasHeld ? 0.34f : 0.16f, hud.gasHeld ? 0.95f : 0.66f,
+         hud.gasHeld ? 0.38f : 0.26f, 0.80f, 24);
+    arc(gx, gy, gr * 0.89f, gr, 0.0f, 6.2831853f, 0.90f, 0.98f, 0.92f, 0.78f);
+    tri(gx, gy + gr * 0.42f, gx - gr * 0.32f, gy - gr * 0.16f, gx + gr * 0.32f,
+        gy - gr * 0.16f, 1, 1, 1, 0.96f);
+    text("SPRINT", gx - textWidth("SPRINT", 0.0056f) * 0.5f, gy - gr - 0.046f, 0.0056f, 1, 1, 1, 0.98f);
+
+    const float bx = ax - 0.60f, by = -0.68f, br = 0.135f;
+    disc(bx, by, br * 1.06f, 0.04f, 0.02f, 0.02f, 0.50f, 22);
+    disc(bx, by, br, hud.brakeHeld ? 0.94f : 0.68f, hud.brakeHeld ? 0.26f : 0.18f,
+         hud.brakeHeld ? 0.22f : 0.16f, 0.80f, 22);
+    arc(bx, by, br * 0.88f, br, 0.0f, 6.2831853f, 0.96f, 0.90f, 0.90f, 0.75f);
+    tri(bx, by + br * 0.38f, bx - br * 0.30f, by - br * 0.12f, bx + br * 0.30f,
+        by - br * 0.12f, 1, 1, 1, 0.96f);
+    text("JUMP", bx - textWidth("JUMP", 0.0056f) * 0.5f, by - br - 0.046f, 0.0056f, 1, 1, 1, 0.98f);
+
+    if (game.nearVehicle(6.0f)) {
+      const float cx2 = ax - 0.42f, cy2 = -0.30f, cr2 = 0.125f;
+      disc(cx2, cy2, cr2 * 1.06f, 0.03f, 0.04f, 0.05f, 0.50f, 22);
+      disc(cx2, cy2, cr2, 0.12f, 0.14f, 0.18f, 0.78f, 22);
+      arc(cx2, cy2, cr2 * 0.88f, cr2, 0.0f, 6.2831853f, 0.92f, 0.94f, 0.98f, 0.78f);
+      quad(cx2 - cr2 * 0.50f, cy2 - cr2 * 0.22f, cr2 * 1.00f, cr2 * 0.28f, 1, 1, 1, 0.96f);
+      quad(cx2 - cr2 * 0.34f, cy2 + cr2 * 0.06f, cr2 * 0.68f, cr2 * 0.22f, 1, 1, 1, 0.96f);
+      disc(cx2 - cr2 * 0.28f, cy2 - cr2 * 0.24f, cr2 * 0.12f, 0.15f, 0.15f, 0.18f, 1.0f, 10);
+      disc(cx2 + cr2 * 0.28f, cy2 - cr2 * 0.24f, cr2 * 0.12f, 0.15f, 0.15f, 0.18f, 1.0f, 10);
+      text("CAR", cx2 - textWidth("CAR", 0.0052f) * 0.5f, cy2 - cr2 - 0.042f, 0.0052f, 1, 1, 1, 0.96f);
+    }
+  } else {
+    // Driving mode: GAS pedal, BRAKE pedal, and EXIT button
+    const float gx = ax - 0.23f, gy = -0.58f, gr = 0.175f;
+    disc(gx, gy, gr * 1.06f, 0.02f, 0.04f, 0.03f, 0.50f, 24);
+    disc(gx, gy, gr, hud.gasHeld ? 0.34f : 0.16f, hud.gasHeld ? 0.95f : 0.66f,
+         hud.gasHeld ? 0.38f : 0.26f, 0.84f, 24);
+    arc(gx, gy, gr * 0.89f, gr, 0.0f, 6.2831853f, 0.90f, 0.98f, 0.92f, 0.82f);
+    // Pedal icon
+    quad(gx - gr * 0.24f, gy - gr * 0.42f, gr * 0.48f, gr * 0.84f, 1, 1, 1, 0.94f);
+    quad(gx - gr * 0.18f, gy + gr * 0.04f, gr * 0.36f, gr * 0.07f, 0.18f, 0.60f, 0.24f, 0.95f);
+    quad(gx - gr * 0.18f, gy - gr * 0.16f, gr * 0.36f, gr * 0.07f, 0.18f, 0.60f, 0.24f, 0.95f);
+    text("GAS", gx - textWidth("GAS", 0.0058f) * 0.5f, gy - gr - 0.046f, 0.0058f, 1, 1, 1, 0.98f);
+
+    const float bx = ax - 0.59f, by = -0.64f, br = 0.145f;
+    disc(bx, by, br * 1.06f, 0.04f, 0.02f, 0.02f, 0.50f, 22);
+    disc(bx, by, br, hud.brakeHeld ? 0.94f : 0.68f, hud.brakeHeld ? 0.26f : 0.18f,
+         hud.brakeHeld ? 0.22f : 0.16f, 0.84f, 22);
+    arc(bx, by, br * 0.88f, br, 0.0f, 6.2831853f, 0.96f, 0.90f, 0.90f, 0.78f);
+    quad(bx - br * 0.36f, by - br * 0.26f, br * 0.72f, br * 0.52f, 1, 1, 1, 0.94f);
+    quad(bx - br * 0.28f, by - br * 0.04f, br * 0.56f, br * 0.08f, 0.68f, 0.18f, 0.16f, 0.95f);
+    text("BRAKE", bx - textWidth("BRAKE", 0.0056f) * 0.5f, by - br - 0.046f, 0.0056f, 1, 1, 1, 0.98f);
+
+    const float cx2 = ax - 0.40f, cy2 = -0.26f, cr2 = 0.120f;
+    disc(cx2, cy2, cr2 * 1.06f, 0.03f, 0.04f, 0.05f, 0.50f, 22);
+    disc(cx2, cy2, cr2, 0.14f, 0.16f, 0.22f, 0.80f, 22);
+    arc(cx2, cy2, cr2 * 0.88f, cr2, 0.0f, 6.2831853f, 0.95f, 0.82f, 0.30f, 0.85f);
+    quad(cx2 - cr2 * 0.48f, cy2 - cr2 * 0.20f, cr2 * 0.96f, cr2 * 0.26f, 1, 1, 1, 0.96f);
+    quad(cx2 - cr2 * 0.32f, cy2 + cr2 * 0.06f, cr2 * 0.64f, cr2 * 0.20f, 1, 1, 1, 0.96f);
+    disc(cx2 - cr2 * 0.26f, cy2 - cr2 * 0.22f, cr2 * 0.11f, 0.15f, 0.15f, 0.18f, 1.0f, 10);
+    disc(cx2 + cr2 * 0.26f, cy2 - cr2 * 0.22f, cr2 * 0.11f, 0.15f, 0.15f, 0.18f, 1.0f, 10);
+    text("EXIT", cx2 - textWidth("EXIT", 0.0052f) * 0.5f, cy2 - cr2 - 0.042f, 0.0052f, 1, 1, 1, 0.96f);
+  }
+
+  // ---------------- circular GTA minimap frame + markers (NO black square!) ----------------
+  const int mmPixels = static_cast<int>(std::min(width_, height_) * 0.28f);
+  const int mmLeft = static_cast<int>(0.035f * width_);
+  const int mmBottom = height_ - mmPixels - static_cast<int>(0.045f * height_);
+  const float mmX = (2.0f * mmLeft) / width_ - 1.0f;
+  const float mmY = (2.0f * mmBottom) / height_ - 1.0f;
+  const float mmH = (2.0f * mmPixels) / height_;
+  const float mmW = (2.0f * mmPixels) / width_;
+  const float mmCxA = (mmX + mmW * 0.5f) * ax;
+  const float mmCy = mmY + mmH * 0.5f;
+  const float mmRad = mmH * 0.5f;
+
+  arc(mmCxA, mmCy, mmRad * 1.04f, mmRad * 1.09f, 0.0f, 6.2831853f, 0.03f, 0.04f, 0.06f, 0.88f);
+  arc(mmCxA, mmCy, mmRad * 0.95f, mmRad * 1.04f, 0.0f, 6.2831853f, 0.45f, 0.88f, 0.98f, 0.96f);
+
+  {
+    const float ny = mmCy + mmRad;
+    disc(mmCxA, ny, 0.036f, 0.05f, 0.06f, 0.08f, 0.92f, 16);
+    arc(mmCxA, ny, 0.031f, 0.037f, 0.0f, 6.2831853f, 0.92f, 0.94f, 0.96f, 0.92f);
+    text("N", mmCxA - textWidth("N", 0.0072f) * 0.5f, ny - 0.017f, 0.0072f, 1, 1, 1, 0.98f);
+  }
+  {
+    const float lw = mmRad * 1.65f;
+    panel(mmCxA - lw * 0.5f, mmCy - mmRad - 0.068f, lw, 0.046f, 0.03f, 0.04f, 0.05f, 0.84f);
+    const float tw = textWidth("PHNOM PENH", 0.0064f);
+    text("PHNOM PENH", mmCxA - tw * 0.5f, mmCy - mmRad - 0.055f, 0.0064f,
+         0.96f, 0.97f, 0.98f, 0.98f);
+  }
+  {
+    float wx = (0.0f - game.px) / hud.minimapRange * mmRad;
+    float wz = (0.0f - game.pz) / hud.minimapRange * mmRad;
+    float wLen = std::hypot(wx, wz);
+    if (wLen > mmRad * 0.86f) {
+      wx *= (mmRad * 0.86f) / wLen;
+      wz *= (mmRad * 0.86f) / wLen;
+    }
+    disc(mmCxA + wx, mmCy - wz, 0.020f, 0.98f, 0.58f, 0.12f, 0.98f, 12);
+  }
+  if (game.onFoot) {
+    float dx = (game.carX - game.px) / hud.minimapRange * mmRad;
+    float dz = (game.carZ - game.pz) / hud.minimapRange * mmRad;
+    if (dx * dx + dz * dz < (mmRad * 0.88f) * (mmRad * 0.88f)) {
+      disc(mmCxA + dx, mmCy - dz, 0.018f, 0.25f, 0.85f, 0.98f, 0.98f, 12);
+    }
+  }
+  {
+    float dMon = std::hypot(game.px, game.pz);
+    const char* msg = dMon > 30.0f ? "GO TO INDEPENDENCE MONUMENT" : "INDEPENDENCE MONUMENT";
+    float mw = textWidth(msg, 0.0062f);
+    panel(-mw * 0.5f - 0.04f, 0.88f, mw + 0.08f, 0.056f, 0.04f, 0.05f, 0.07f, 0.65f);
+    text(msg, -mw * 0.5f, 0.896f, 0.0062f, 0.98f, 0.98f, 1.0f, 0.96f);
+  }
+  {
+    const float mh = 0.028f;
+    const float s = std::sin(game.heading), c = std::cos(game.heading);
+    auto rotPt = [&](float lx, float ly, float* ox, float* oy) {
+      *ox = mmCxA + lx * c + ly * s;
+      *oy = mmCy - lx * s + ly * c;
+    };
+    float x0, y0, x1, y1, x2, y2;
+    rotPt(0.0f, mh, &x0, &y0);
+    rotPt(-mh * 0.62f, -mh * 0.72f, &x1, &y1);
+    rotPt(mh * 0.62f, -mh * 0.72f, &x2, &y2);
+    tri(x0, y0, x1, y1, x2, y2, 1.0f, 0.92f, 0.18f, 1.0f);
+  }
+
+  // ---------------- top right: clock, money, wanted stars ----------------
+  {
+    // Clock plate with a sun/moon icon.
+    const float pw = 0.265f, ph = 0.086f, pxc = ax - 0.05f - pw, pyc = 0.902f;
+    panel(pxc, pyc, pw, ph, 0.02f, 0.03f, 0.04f, 0.80f);
+    const bool isDay = game.timeOfDay > 6.0f && game.timeOfDay < 18.5f;
+    disc(pxc + 0.045f, pyc + ph * 0.5f, 0.021f, isDay ? 1.0f : 0.92f,
+         isDay ? 0.84f : 0.92f, isDay ? 0.20f : 0.80f, 0.95f, 16);
+    if (!isDay) {
+      disc(pxc + 0.053f, pyc + ph * 0.5f + 0.006f, 0.017f, 0.02f, 0.03f, 0.04f, 0.92f,
+           14);
+    }
+    const int minutes = static_cast<int>(game.timeOfDay * 60.0f) % 1440;
+    const int hh = (minutes / 60) % 24, mm = minutes % 60;
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%02d:%02d", hh, mm);
+    text(buf, pxc + 0.082f, pyc + 0.032f, 0.0090f, 1.0f, 1.0f, 1.0f, 0.98f);
+  }
+  {
+    // Money (GTA green).
+    const int money = 24870 + static_cast<int>(game.distanceDriven * 3.0f);
+    char buf[24];
+    std::snprintf(buf, sizeof(buf), "$%07d", money % 10000000);
+    const float pxm = 0.0135f;
+    const float wm = textWidth(buf, pxm);
+    text(buf, ax - 0.075f - wm, 0.772f, pxm, 0.42f, 0.96f, 0.36f, 1.0f);
+
+    // Health (red) & Armor (white) bars below money
+    const float bw2 = 0.265f, bx2 = ax - 0.05f - bw2;
+    quad(bx2 - 0.004f, 0.716f, bw2 + 0.008f, 0.028f, 0.02f, 0.02f, 0.03f, 0.85f);
+    quad(bx2, 0.720f, bw2 * clampf(game.health, 0.0f, 1.0f), 0.020f, 0.90f, 0.14f, 0.14f, 0.98f);
+    quad(bx2 - 0.004f, 0.678f, bw2 + 0.008f, 0.028f, 0.02f, 0.02f, 0.03f, 0.85f);
+    quad(bx2, 0.682f, bw2 * clampf(game.armor, 0.0f, 1.0f), 0.020f, 0.92f, 0.94f, 0.96f, 0.98f);
+  }
+  {
+    // Wanted stars: three lit, two dark (GTA style).
+    const float sxp = ax - 0.075f - 4 * 0.062f, syp = 0.735f, srad = 0.028f;
+    for (int i = 0; i < 5; i++) {
+      const bool lit = i < 3;
+      star(sxp + i * 0.062f, syp, srad, lit ? 1.0f : 0.16f, lit ? 0.84f : 0.17f,
+           lit ? 0.16f : 0.19f, 0.96f);
+    }
+  }
+}
+
+void Renderer::draw(const Game& game, const HudState& hud, float timeSeconds) {
+  if (width_ <= 0 || height_ <= 0) return;
+  frame_++;
+
+  if (!roadVbo_ && !buildStaticGeometry(game)) return;
+
+  glViewport(0, 0, width_, height_);
+
+  // Sun and sky state from the clock (0..24 h).
+  const float tod = game.timeOfDay;
+  const float sunAngle = (tod - 6.0f) / 12.0f * 3.14159265f;
+  const float sunH = std::sin(sunAngle);
+  const float day = clampf(sunH * 1.8f + 0.18f, 0.0f, 1.0f);
+  const float night = 1.0f - day;
+  const V3 sunDir = {std::cos(sunAngle) * 0.75f, clampf(sunH, -1.0f, 1.0f),
+                     0.35f};
+  // Daytime: warm sunlight (dayColor) and a clear bright blue sky (fogColor),
+  // matched to the Phnom Penh reference photo. Night values are unchanged.
+  const V3 dayColor = {0.10f + 0.98f * day, 0.12f + 0.94f * day,
+                       0.22f + 0.66f * day};
+  const V3 fogColor = {0.07f + 0.55f * day, 0.09f + 0.72f * day,
+                       0.17f + 0.83f * day};
+  glClearColor(fogColor.x, fogColor.y, fogColor.z, 1.0f);
+  glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+  const float aspect = this->aspect();
+  M4 proj = matPerspective(game.camFov, aspect, 0.4f, 1600.0f);
+  const V3 eye = {game.camX, game.camY, game.camZ};
+  const V3 at = {game.px + std::sin(game.camYaw) * 9.0f, 1.35f,
+                 game.pz + std::cos(game.camYaw) * 9.0f};
+  M4 view = matLookAt(eye, at, {0, 1, 0});
+  M4 vp = matMul(proj, view);
+  V3 sunPos = v3(game.px, 0.0f, game.pz) + normalize(v3(sunDir.x, std::max(0.35f, sunDir.y), sunDir.z)) * 120.0f;
+  M4 lightView = matLookAt(sunPos, v3(game.px, 0.0f, game.pz), v3(0, 1, 0));
+  M4 lightProj = matOrtho(-48.0f, 48.0f, -48.0f, 48.0f, 10.0f, 220.0f);
+  M4 lightVP = matMul(lightProj, lightView);
+  renderShadowPass(game, lightVP);
+
+  // Sky.
+  glDisable(GL_DEPTH_TEST);
+  glDepthMask(GL_FALSE);
+  glUseProgram(skyProg_);
+  glUniform3f(uSkySun_, sunDir.x, sunDir.y, sunDir.z);
+  glUniform1f(uSkyNight_, night);
+  glUniform1f(uSkyAspect_, aspect);
+  glBindBuffer(GL_ARRAY_BUFFER, fullVbo_);
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+  glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+  glDisableVertexAttribArray(0);
+  glDepthMask(GL_TRUE);
+  glEnable(GL_DEPTH_TEST);
+
+  // Ground.
+  glUseProgram(groundProg_);
+  glUniformMatrix4fv(uGroundMvp_, 1, GL_FALSE, vp.m);
+  glUniform3f(uGroundCam_, eye.x, eye.y, eye.z);
+  glUniform3f(uGroundFogColor_, fogColor.x, fogColor.y, fogColor.z);
+  glUniform1f(uGroundFog_, kFogDensity);
+  glBindBuffer(GL_ARRAY_BUFFER, groundVbo_);
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
+  glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+  glDisableVertexAttribArray(0);
+
+  // Water.
+  if (waterVerts_ > 0) {
+    glUseProgram(waterProg_);
+    glUniformMatrix4fv(uWaterMvp_, 1, GL_FALSE, vp.m);
+    glUniform3f(uWaterCam_, eye.x, eye.y, eye.z);
+    glUniform3f(uWaterFogColor_, fogColor.x, fogColor.y, fogColor.z);
+    glUniform1f(uWaterFog_, kFogDensity);
+    glUniform1f(uWaterTime_, timeSeconds);
+    glBindBuffer(GL_ARRAY_BUFFER, waterVbo_);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 32, nullptr);
+    glDrawArrays(GL_TRIANGLES, 0, waterVerts_);
+    glDisableVertexAttribArray(0);
+  }
+
+  // Roads, buildings and cars share the textured program.
+  glUseProgram(texProg_);
+  glUniformMatrix4fv(uTexMvp_, 1, GL_FALSE, vp.m);
+  glUniform3f(uTexCam_, eye.x, eye.y, eye.z);
+  glUniform3f(uTexFogColor_, fogColor.x, fogColor.y, fogColor.z);
+  glUniform1f(uTexFog_, kFogDensity);
+  glActiveTexture(GL_TEXTURE0);
+  glUniform1i(uTexTex_, 0);
+  glUniform3f(uTexDay_, dayColor.x, dayColor.y, dayColor.z);
+  glUniform1f(uTexNight_, night);
+  glUniformMatrix4fv(uTexLightVP_, 1, GL_FALSE, lightVP.m);
+  glActiveTexture(GL_TEXTURE2);
+  glBindTexture(GL_TEXTURE_2D, shadowDepthTex_);
+  glUniform1i(uTexShadowTex_, 2);
+  glActiveTexture(GL_TEXTURE0);
+
+  glUniform1f(uTexAlpha_, 0.0f);
+  glBindTexture(GL_TEXTURE_2D, facadeTex_);
+  if (roadVerts_ > 0) {
+    glBindBuffer(GL_ARRAY_BUFFER, roadVbo_);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 32, nullptr);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 32, reinterpret_cast<void*>(12));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 32, reinterpret_cast<void*>(20));
+    glDrawArrays(GL_TRIANGLES, 0, roadVerts_);
+  }
+  drawChunks(game);
+
+  glUniform1f(uTexNight_, 0.0f);   // only facades glow at night
+
+  // 3D Trees, Landmarks, Vehicles & Characters are rendered via PBR pass below.
+
+  // Contact shadows under the cars, blended and without depth writes.
+  buildShadowVertices(game);
+  if (!shadowVerts_.empty()) {
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
+    glBindBuffer(GL_ARRAY_BUFFER, shadowVbo_);
+    glBufferData(GL_ARRAY_BUFFER,
+                 static_cast<GLsizeiptr>(shadowVerts_.size() * sizeof(float)),
+                 shadowVerts_.data(), GL_DYNAMIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 32, nullptr);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 32, reinterpret_cast<void*>(12));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 32, reinterpret_cast<void*>(20));
+    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(shadowVerts_.size() / 8));
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+  }
+
+  glUniform1f(uTexAlpha_, 0.0f);
+  glDisableVertexAttribArray(0);
+  glDisableVertexAttribArray(1);
+  glDisableVertexAttribArray(2);
+
+  // Genuine 3D PBR Pass: Landmarks, Bridges, Power Lines, 3D Trees, Props,
+  // 3D Vehicles with animated wheels, and Rigged 3D Characters (LOD0-LOD3).
+  drawPbrScene(game, hud, vp, lightVP, night, sunDir, dayColor, fogColor, timeSeconds);
+
+  // Minimap content (exact match to buildHud circular radar coordinates).
+  const int mmPixels = static_cast<int>(std::min(width_, height_) * 0.28f);
+  const int mmLeft = static_cast<int>(0.035f * width_);
+  const int mmBottom = height_ - mmPixels - static_cast<int>(0.045f * height_);
+  if (minimapVerts_ > 0) {
+    glViewport(mmLeft, mmBottom, mmPixels, mmPixels);
+    glDisable(GL_DEPTH_TEST);
+    glUseProgram(hudProg_);
+    glUniform4f(uHudClip_, 0.0f, 0.0f, 0.96f, 0.96f);
+    const M4 ident = matIdentity();
+    glUniformMatrix4fv(uHudMvp_, 1, GL_FALSE, ident.m);
+    float bgDisc[36 * 3 * 6];
+    const float bgRad = 0.96f;
+    for (int i = 0; i < 36; i++) {
+      const float a0 = 6.2831853f * i / 36.0f;
+      const float a1 = 6.2831853f * (i + 1) / 36.0f;
+      const float v[3 * 6] = {
+          0.0f, 0.0f, 0.11f, 0.14f, 0.16f, 0.88f,
+          std::cos(a0) * bgRad, std::sin(a0) * bgRad, 0.11f, 0.14f, 0.16f, 0.88f,
+          std::cos(a1) * bgRad, std::sin(a1) * bgRad, 0.11f, 0.14f, 0.16f, 0.88f,
+      };
+      std::memcpy(&bgDisc[i * 18], v, sizeof(v));
+    }
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glBindBuffer(GL_ARRAY_BUFFER, hudVbo_);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(bgDisc), bgDisc, GL_DYNAMIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 24, nullptr);
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, 24, reinterpret_cast<void*>(8));
+    glDrawArrays(GL_TRIANGLES, 0, 36 * 3);
+
+    const float r = hud.minimapRange;
+    M4 mm = matOrtho(game.px - r, game.px + r, game.pz + r, game.pz - r, -100.0f, 100.0f);
+    glUniformMatrix4fv(uHudMvp_, 1, GL_FALSE, mm.m);
+    glBindBuffer(GL_ARRAY_BUFFER, minimapVbo_);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 24, nullptr);
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, 24, reinterpret_cast<void*>(8));
+    glDrawArrays(GL_TRIANGLES, 0, minimapVerts_);
+    glDisable(GL_BLEND);
+    glDisableVertexAttribArray(3);
+    glDisableVertexAttribArray(0);
+    glUniform4f(uHudClip_, 0.0f, 0.0f, 0.0f, 0.0f);
+    glEnable(GL_DEPTH_TEST);
+    glViewport(0, 0, width_, height_);
+  }
+
+  // HUD.
+  buildHud(game, hud);
+  glDisable(GL_DEPTH_TEST);
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glUseProgram(hudProg_);
+  glUniform4f(uHudClip_, 0.0f, 0.0f, 0.0f, 0.0f);
+  const M4 identity = matIdentity();
+  glUniformMatrix4fv(uHudMvp_, 1, GL_FALSE, identity.m);
+  glBindBuffer(GL_ARRAY_BUFFER, hudVbo_);
+  glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(hudVerts_.size() * sizeof(float)),
+               hudVerts_.data(), GL_DYNAMIC_DRAW);
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 24, nullptr);
+  glEnableVertexAttribArray(3);
+  glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, 24, reinterpret_cast<void*>(8));
+  glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(hudVerts_.size() / 6));
+  glDisableVertexAttribArray(3);
+  glDisableVertexAttribArray(0);
+  glDisable(GL_BLEND);
+  glEnable(GL_DEPTH_TEST);
+}
+
+}  // namespace pp
