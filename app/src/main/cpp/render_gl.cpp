@@ -45,6 +45,13 @@ uniform float uAlphaTest;
 uniform vec3 uDayColor;
 uniform float uNight;
 out vec4 o;
+float texHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float texNoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(texHash(i), texHash(i + vec2(1.0, 0.0)), u.x),
+             mix(texHash(i + vec2(0.0, 1.0)), texHash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
 float sampleTexShadow(vec4 sc) {
   vec3 proj = sc.xyz / sc.w;
   proj = proj * 0.5 + 0.5;
@@ -52,38 +59,71 @@ float sampleTexShadow(vec4 sc) {
     return 1.0;
   float texel = 1.0 / 1024.0;
   float sh = 0.0;
-  for (int x = 0; x <= 1; x++) {
-    for (int y = 0; y <= 1; y++) {
-      float d = texture(uShadowTex, proj.xy + vec2(float(x) - 0.5, float(y) - 0.5) * texel).r;
-      sh += (proj.z - 0.0018 <= d) ? 1.0 : 0.0;
+  for (int x = -1; x <= 1; x++) {
+    for (int y = -1; y <= 1; y++) {
+      float d = texture(uShadowTex, proj.xy + vec2(float(x), float(y)) * texel).r;
+      sh += (proj.z - 0.0016 <= d) ? 1.0 : 0.0;
     }
   }
-  return mix(0.42, 1.0, sh * 0.25);
+  return mix(0.36, 1.0, sh / 9.0);
 }
 void main() {
   vec3 c;
   float flatAlpha = 1.0;
   float emissive = 0.0;
+  bool isRoadSurface = false;
   if (vUV.x < 0.0) {
-    c = vTint;                       // untextured geometry (roads, roofs, shadows)
+    c = vTint;
     flatAlpha = clamp(-vUV.y, 0.0, 1.0);
+    if (flatAlpha > 0.98 && vWorld.y < 0.25) {
+      isRoadSurface = true;
+      // Procedural realistic asphalt grain + macro variation
+      float nFine = texNoise(vWorld.xz * 7.5);
+      float nMid = texNoise(vWorld.xz * 1.1);
+      float grain = mix(0.86, 1.12, nFine * 0.65 + nMid * 0.35);
+      c *= grain;
+    }
   } else {
     vec4 t = texture(uTex, vUV);
     if (t.a < uAlphaTest) discard;
     c = t.rgb * vTint;
-    emissive = t.a;                  // facade atlas: alpha is the lit-window mask
+    emissive = t.a;
   }
+
+  // Screen-space geometric normal for crisp 3D sun/sky directional shading on buildings & roads
+  vec3 dpdx = dFdx(vWorld);
+  vec3 dpdy = dFdy(vWorld);
+  vec3 N = cross(dpdx, dpdy);
+  float nLen = length(N);
+  N = (nLen > 1e-6) ? (N / nLen) : vec3(0.0, 1.0, 0.0);
+  if (N.y < 0.0 && vWorld.y < 0.3) N = -N;
+  vec3 L = normalize(vec3(0.44, 0.62, 0.35));
+  float NdotL = max(dot(N, L), 0.0);
   float sh = mix(1.0, sampleTexShadow(vShadowCoord), 1.0 - uNight * 0.85);
-  c *= uDayColor * sh;
+
+  vec3 skyAmb = mix(vec3(0.28, 0.36, 0.50), vec3(0.06, 0.08, 0.14), uNight);
+  vec3 sunLight = uDayColor * (0.42 + 0.88 * NdotL) * sh;
+  // Subtle ground-contact AO at building bases
+  float baseAO = (vUV.x >= 0.0) ? mix(0.76, 1.0, smoothstep(0.0, 2.2, vWorld.y)) : 1.0;
+  c = c * (sunLight + skyAmb * 0.32) * baseAO;
+
+  // Subtle asphalt sun sheen on roads
+  if (isRoadSurface) {
+    vec3 V = normalize(uCam - vWorld);
+    vec3 H = normalize(V + L);
+    float spec = pow(max(dot(vec3(0.0, 1.0, 0.0), H), 0.0), 28.0) * (1.0 - uNight) * sh;
+    c += uDayColor * spec * 0.14;
+  }
+
   // Warm street-lamp glow pools along roads at night
   float lampGrid = smoothstep(0.65, 1.0, sin(vWorld.x * 0.22) * sin(vWorld.z * 0.22));
-  c += vec3(0.95, 0.72, 0.36) * lampGrid * uNight * 0.14 * (1.0 - step(2.5, vWorld.y));
-  c += vec3(1.0, 0.76, 0.42) * emissive * uNight * 0.68;
+  c += vec3(0.95, 0.72, 0.36) * lampGrid * uNight * 0.16 * (1.0 - step(2.5, vWorld.y));
+  c += vec3(1.0, 0.76, 0.42) * emissive * uNight * 0.72;
   float d = length(uCam - vWorld);
   float fog = 1.0 - exp(-pow(d * uFog, 2.0));
   c = mix(c, uFogColor, clamp(fog, 0.0, 1.0));
   c = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);
-  o = vec4(pow(c, vec3(1.0 / 2.2)), flatAlpha);
+  o = vec4(pow(max(c, vec3(0.0)), vec3(1.0 / 2.2)), flatAlpha);
 })GLSL";
 
 const char* kGroundVS = R"GLSL(#version 300 es
@@ -364,13 +404,13 @@ float sampleShadow(vec4 sc, float NdotL) {
   float bias = max(0.0022 * (1.0 - NdotL), 0.0006);
   float texel = 1.0 / 1024.0;
   float sh = 0.0;
-  for (int x = 0; x <= 1; x++) {
-    for (int y = 0; y <= 1; y++) {
-      float d = texture(uShadowTex, proj.xy + vec2(float(x) - 0.5, float(y) - 0.5) * texel).r;
+  for (int x = -1; x <= 1; x++) {
+    for (int y = -1; y <= 1; y++) {
+      float d = texture(uShadowTex, proj.xy + vec2(float(x), float(y)) * texel).r;
       sh += (proj.z - bias <= d) ? 1.0 : 0.0;
     }
   }
-  return mix(0.28, 1.0, sh * 0.25);
+  return mix(0.26, 1.0, sh / 9.0);
 }
 const float PI = 3.14159265;
 float D_GGX(float NdotH, float r) {
@@ -420,13 +460,18 @@ void main() {
   vec3 sunRad = uDayColor * 2.6;
   vec3 Lo = (kD * albedo / PI + spec) * sunRad * NdotL * shadow;
 
-  // Hemisphere sky/ground IBL + Fresnel reflection for car paint, chrome, glass
+  // UE5-style hemisphere IBL + horizon glow + automotive clearcoat reflection
   vec3 R = reflect(-V, N);
-  vec3 skyCol = mix(vec3(0.34, 0.44, 0.62), vec3(0.06, 0.08, 0.14), uNight);
-  vec3 gndCol = vec3(0.18, 0.16, 0.14) * uDayColor;
-  vec3 env = mix(gndCol, skyCol, clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
-  vec3 amb = (kD * albedo * mix(gndCol, skyCol, clamp(N.y * 0.5 + 0.5, 0.0, 1.0)) * 0.65
-              + env * F * (1.0 - rough * 0.75)) * ao;
+  vec3 skyCol = mix(vec3(0.30, 0.46, 0.72), vec3(0.05, 0.07, 0.14), uNight);
+  vec3 horCol = mix(vec3(0.76, 0.84, 0.94), vec3(0.10, 0.13, 0.22), uNight);
+  vec3 gndCol = vec3(0.18, 0.17, 0.15) * uDayColor;
+  float horBand = exp(-abs(R.y) * 5.0);
+  vec3 env = mix(gndCol, skyCol, smoothstep(-0.15, 0.65, R.y));
+  env = mix(env, horCol, horBand * 0.65);
+  env += uDayColor * pow(max(dot(R, L), 0.0), 48.0) * (1.0 - rough) * 0.85 * shadow;
+  float clearcoat = (metal > 0.35 && rough < 0.25) ? (0.04 + 0.96 * pow(1.0 - NdotV, 5.0)) : 0.0;
+  vec3 amb = (kD * albedo * mix(gndCol, skyCol, clamp(N.y * 0.5 + 0.5, 0.0, 1.0)) * 0.68
+              + env * (F * (1.0 - rough * 0.72) + vec3(clearcoat * 0.65))) * ao;
 
   vec3 col = amb + Lo + albedo * emissive * (0.35 + 0.85 * uNight);
 
