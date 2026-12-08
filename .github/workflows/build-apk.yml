@@ -21,9 +21,9 @@ jobs:
       - name: Build APK
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-          ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
         run: |
-          SDKM=$(find "$ANDROID_HOME" -name sdkmanager -type f | head -n 1)
+          export ANDROID_SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKM=$(find "$ANDROID_SDK_ROOT" -name sdkmanager -type f | head -n 1)
           yes | "$SDKM" --licenses > /dev/null || true
           "$SDKM" "platforms;android-34" "build-tools;34.0.0"
           chmod +x build-apk.sh
