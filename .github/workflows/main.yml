@@ -1,0 +1,33 @@
+name: Build PhnomPenhDrive APK
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r26d
+          add-to-path: false
+      - name: Build APK
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          ANDROID_SDK_ROOT: ${{ env.ANDROID_SDK_ROOT }}
+        run: |
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          chmod +x build-apk.sh
+          bash build-apk.sh
+      - name: Upload PhnomPenhDrive.apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhnomPenhDrive-APK
+          path: build/PhnomPenhDrive.apk
