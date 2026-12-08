@@ -167,9 +167,11 @@ void Game::spawnTraffic(int count) {
     c.wobble = rndRange(0.0f, 6.2831f);
     float sx = 0, sz = 0, sh = 0;
     if (sampleRoad(c.road, c.s, &sx, &sz, &sh)) {
-      c.x = sx;
-      c.z = sz;
-      c.heading = sh;
+      const float wanted = c.dir > 0 ? sh : sh + 3.14159265f;
+      const float laneOff = std::min(map.roadWidth(map.roads[c.road].cls) * 0.24f, 3.0f);
+      c.x = sx - std::cos(wanted) * laneOff;
+      c.z = sz + std::sin(wanted) * laneOff;
+      c.heading = wanted;
       const float dxp = sx - px, dzp = sz - pz;
       if (dxp * dxp + dzp * dzp < 35.0f * 35.0f) continue;   // too close to the player
     }
@@ -189,6 +191,9 @@ void Game::updateTraffic(float dt) {
     float hx = 0;
     if (!sampleRoad(c.road, c.s, &c.x, &c.z, &hx)) continue;
     const float wanted = c.dir > 0 ? hx : hx + 3.14159265f;
+    const float laneOff = std::min(map.roadWidth(map.roads[c.road].cls) * 0.24f, 3.0f);
+    c.x -= std::cos(wanted) * laneOff;
+    c.z += std::sin(wanted) * laneOff;
     c.heading += angleDelta(c.heading, wanted) * clampf(dt * 6.0f, 0.0f, 1.0f);
     c.wobble += dt;
 
@@ -266,10 +271,11 @@ bool Game::relocateTraffic(TrafficCar& c, float minD, float maxD) {
     if (!sampleRoad(ri, s, &x, &z, &h)) continue;
     const float d = std::hypot(x - px, z - pz);
     if (d < minD || d > maxD) continue;
+    const float laneOff = std::min(map.roadWidth(map.roads[ri].cls) * 0.24f, 3.0f);
     c.road = ri;
     c.s = s;
-    c.x = x;
-    c.z = z;
+    c.x = x - std::cos(h) * laneOff;
+    c.z = z + std::sin(h) * laneOff;
     c.heading = h;
     c.dir = 1.0f;
     return true;
@@ -395,9 +401,17 @@ void Game::collidePlayer() {
   pz = clampf(pz, map.minZ + 4.0f, map.maxZ - 4.0f);
 }
 
-void Game::update(float dt, const InputState& in) {
-  if (dt <= 0.0f) return;
+void Game::update(float dt, const InputState& rawIn) {
+  if (!std::isfinite(dt) || dt <= 0.0f) return;
   if (dt > 0.05f) dt = 0.05f;
+  InputState in = rawIn;
+  if (!std::isfinite(in.steer)) in.steer = 0.0f;
+  if (!std::isfinite(in.moveY)) in.moveY = 0.0f;
+  if (!std::isfinite(in.throttle)) in.throttle = 0.0f;
+  if (!std::isfinite(in.brake)) in.brake = 0.0f;
+  const float prevPx = std::isfinite(px) ? px : 0.0f;
+  const float prevPz = std::isfinite(pz) ? pz : 0.0f;
+  const float prevHeading = std::isfinite(heading) ? heading : 0.0f;
   elapsed += dt;
 
   // Enter / Exit Vehicle toggle (GTA-style).
@@ -460,17 +474,18 @@ void Game::update(float dt, const InputState& in) {
     float targetSpd = moveAxis * maxWalk;
     speed = approach(speed, targetSpd, dt * 10.0f);
 
+    const float surfY = map.roadSurfaceY(px, pz);
     if (swimming) {
       py = approach(py, -0.78f, dt * 6.0f);
       jumpVel = 0.0f;
     } else {
-      if (in.jump && py <= 0.01f) {
+      if (in.jump && py <= surfY + 0.05f) {
         jumpVel = 5.6f;
       }
       jumpVel -= 15.5f * dt;
       py += jumpVel * dt;
-      if (py <= 0.0f) {
-        py = 0.0f;
+      if (py <= surfY) {
+        py = surfY;
         jumpVel = 0.0f;
       }
     }
@@ -556,12 +571,32 @@ void Game::update(float dt, const InputState& in) {
   if (timeOfDay >= 24.0f) timeOfDay -= 24.0f;
   collidePlayer();
   collideTraffic();
+  if (map.inWater(px, pz)) {
+    px = prevPx;
+    pz = prevPz;
+    speed *= -0.25f;
+  }
+  carX = px;
+  carZ = pz;
+  carHeading = heading;
   updateTraffic(dt);
   updatePeds(dt);
 
+  if (!std::isfinite(px) || !std::isfinite(pz) || !std::isfinite(heading) ||
+      !std::isfinite(speed)) {
+    px = prevPx;
+    pz = prevPz;
+    carX = prevPx;
+    carZ = prevPz;
+    heading = prevHeading;
+    carHeading = prevHeading;
+    speed = 0.0f;
+  }
+
   // Chase camera: close and low, like a third-person driving game.
+  const float surfY = map.roadSurfaceY(px, pz);
   const float back = 8.2f + sp * 0.07f;
-  const float height = 3.55f + sp * 0.022f;
+  const float height = surfY + 3.55f + sp * 0.022f;
   const float wantX = px - fwdX * back;
   const float wantZ = pz - fwdZ * back;
   const float k = clampf(dt * (4.0f + sp * 0.12f), 0.0f, 1.0f);
@@ -578,6 +613,15 @@ void Game::update(float dt, const InputState& in) {
   camYaw += angleDelta(camYaw, heading) * clampf(dt * 4.5f, 0.0f, 1.0f);
   camFov = lerpf(camFov, 0.95f + clampf(sp / maxSpeed, 0.0f, 1.0f) * 0.20f,
                  clampf(dt * 2.0f, 0.0f, 1.0f));
+
+  if (!std::isfinite(camX) || !std::isfinite(camY) || !std::isfinite(camZ) ||
+      !std::isfinite(camYaw) || !std::isfinite(camFov)) {
+    camYaw = heading;
+    camX = px - std::sin(heading) * 8.2f;
+    camZ = pz - std::cos(heading) * 8.2f;
+    camY = surfY + 3.55f;
+    camFov = 0.95f;
+  }
 }
 
 }  // namespace pp

@@ -919,12 +919,28 @@ bool Renderer::buildStaticGeometry(const Game& game) {
   glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(water.v.size() * sizeof(float)),
                water.v.data(), GL_STATIC_DRAW);
 
-  // Minimap: thin bright road ribbons in world space.
+  // Minimap: water polygons + road ribbons in world space.
   std::vector<float> mm;
   auto push = [&](float x, float y, float r, float g, float b, float a) {
     mm.push_back(x); mm.push_back(y);
     mm.push_back(r); mm.push_back(g); mm.push_back(b); mm.push_back(a);
   };
+  for (const WaterPoly& w : map.waters) {
+    px.clear();
+    pz.clear();
+    for (uint32_t k = 0; k < w.ptCount; k++) {
+      px.push_back(map.waterPts[w.firstPt + k].x);
+      pz.push_back(map.waterPts[w.firstPt + k].z);
+    }
+    std::vector<int> tris;
+    triangulate(px, pz, &tris);
+    for (size_t t = 0; t + 2 < tris.size(); t += 3) {
+      for (int c = 0; c < 3; c++) {
+        const int i = tris[t + c];
+        push(px[i], pz[i], 0.14f, 0.34f, 0.54f, 0.95f);
+      }
+    }
+  }
   for (const Road& rd : map.roads) {
     const float half = std::max(map.roadWidth(rd.cls) * 0.5f, 3.0f);
     V3 tint = roadTint(rd.cls);
@@ -1394,7 +1410,8 @@ void Renderer::renderShadowPass(const Game& game, const M4& lightVP) {
     float dx = x - game.px, dz = z - game.pz;
     if (dx * dx + dz * dz > 100.0f * 100.0f) return;
     int mIdx = (modelId >= 0 && modelId < vehLib_.count()) ? modelId : 0;
-    drawDepth(vehGpu_[mIdx].body[LOD1], matMul(matTranslate(v3(x, 0, z)), matRotY(heading)));
+    float vy = game.map.roadSurfaceY(x, z);
+    drawDepth(vehGpu_[mIdx].body[LOD1], matMul(matTranslate(v3(x, vy, z)), matRotY(heading)));
   };
   if (game.onFoot) drawVehDepth(game.model, game.carX, game.carZ, game.carHeading);
   else drawVehDepth(game.model, game.px, game.pz, game.heading);
@@ -1480,7 +1497,8 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
     int mIdx = (modelId >= 0 && modelId < vehLib_.count()) ? modelId : 0;
     const VehicleAsset& va = vehLib_.get(mIdx);
     int lod = va.body.selectLOD(dist);
-    M4 carMat = matMul(matTranslate(v3(x, 0.0f, z)), matRotY(heading));
+    float vy = game.map.roadSurfaceY(x, z);
+    M4 carMat = matMul(matTranslate(v3(x, vy, z)), matRotY(heading));
     drawGpuMesh(vehGpu_[mIdx].body[lod], carMat, vp);
 
     int wLod = std::min(lod, static_cast<int>(LOD2));
@@ -1539,9 +1557,18 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
     charRig_.emitPosedMesh(charBatch_, LOD0, pState, game.walkPhase, pRoot,
                            {0.10f, 0.11f, 0.13f}, {0.16f, 0.26f, 0.46f});
   } else {
-    M4 drvRoot = matMul(matTranslate(v3(game.px - std::cos(game.heading) * 0.36f, 0.48f,
-                                        game.pz + std::sin(game.heading) * 0.36f)),
-                        matRotY(game.heading));
+    float drvY = game.map.roadSurfaceY(game.px, game.pz);
+    M4 drvRoot;
+    if (game.model == VEH_TUKTUK || game.model == VEH_MOTO) {
+      float fwdOff = (game.model == VEH_TUKTUK) ? 0.35f : -0.15f;
+      drvRoot = matMul(matTranslate(v3(game.px + std::sin(game.heading) * fwdOff, drvY + 0.68f,
+                                       game.pz + std::cos(game.heading) * fwdOff)),
+                       matRotY(game.heading));
+    } else {
+      drvRoot = matMul(matTranslate(v3(game.px - std::cos(game.heading) * 0.36f, drvY + 0.48f,
+                                       game.pz + std::sin(game.heading) * 0.36f)),
+                       matRotY(game.heading));
+    }
     charRig_.emitPosedMesh(charBatch_, LOD1, ANIM_DRIVE, timeSeconds, drvRoot,
                            {0.10f, 0.11f, 0.13f}, {0.16f, 0.26f, 0.46f});
   }
@@ -1552,7 +1579,8 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
     float dx = c.x - game.camX, dz = c.z - game.camZ;
     if (dx * dx + dz * dz > 110.0f * 110.0f) continue;
     float fwdOff = (c.model == VEH_TUKTUK) ? 0.35f : -0.15f;
-    M4 rRoot = matMul(matTranslate(v3(c.x + std::sin(c.heading) * fwdOff, 0.68f,
+    float rY = game.map.roadSurfaceY(c.x, c.z) + 0.68f;
+    M4 rRoot = matMul(matTranslate(v3(c.x + std::sin(c.heading) * fwdOff, rY,
                                       c.z + std::cos(c.heading) * fwdOff)),
                       matRotY(c.heading));
     charRig_.emitPosedMesh(charBatch_, LOD2, ANIM_DRIVE, timeSeconds, rRoot,
@@ -1612,7 +1640,7 @@ void Renderer::buildShadowVertices(const Game& game) {
     // forward = (sin, cos), right = (cos, -sin)
     const float fx = s * halfLen, fz = c * halfLen;
     const float gx = c * halfWid, gz = -s * halfWid;
-    const float y = 0.075f;
+    const float y = game.map.roadSurfaceY(cx, cz) + 0.015f;
     const float ax = cx - fx - gx, az = cz - fz - gz;
     const float bx = cx - fx + gx, bz = cz - fz + gz;
     const float dx = cx + fx + gx, dz = cz + fz + gz;
@@ -2033,8 +2061,8 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
     const float mh = 0.028f;
     const float s = std::sin(game.heading), c = std::cos(game.heading);
     auto rotPt = [&](float lx, float ly, float* ox, float* oy) {
-      *ox = mmCxA + lx * c + ly * s;
-      *oy = mmCy - lx * s + ly * c;
+      *ox = mmCxA - lx * c + ly * s;
+      *oy = mmCy - lx * s - ly * c;
     };
     float x0, y0, x1, y1, x2, y2;
     rotPt(0.0f, mh, &x0, &y0);
@@ -2116,7 +2144,8 @@ void Renderer::draw(const Game& game, const HudState& hud, float timeSeconds) {
   const float aspect = this->aspect();
   M4 proj = matPerspective(game.camFov, aspect, 0.4f, 1600.0f);
   const V3 eye = {game.camX, game.camY, game.camZ};
-  const V3 at = {game.px + std::sin(game.camYaw) * 9.0f, 1.35f,
+  const float atY = game.map.roadSurfaceY(game.px, game.pz) + 1.35f;
+  const V3 at = {game.px + std::sin(game.camYaw) * 9.0f, atY,
                  game.pz + std::cos(game.camYaw) * 9.0f};
   M4 view = matLookAt(eye, at, {0, 1, 0});
   M4 vp = matMul(proj, view);

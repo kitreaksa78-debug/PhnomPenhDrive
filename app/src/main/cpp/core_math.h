@@ -24,7 +24,11 @@ inline V3 normalize(V3 a) {
   return l > 1e-6f ? a * (1.0f / l) : a;
 }
 
-inline float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+inline float clampf(float v, float lo, float hi) {
+  if (!(v >= lo)) return lo;
+  if (v > hi) return hi;
+  return v;
+}
 inline float lerpf(float a, float b, float t) { return a + (b - a) * t; }
 inline float approach(float cur, float target, float rate) {
   return cur + (target - cur) * clampf(rate, 0.0f, 1.0f);

@@ -1,5 +1,6 @@
 #include "core_map.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -145,7 +146,64 @@ bool MapData::load(const uint8_t* data, size_t size) {
       return fail("building coordinate out of range");
 
   grid.build(buildings, buildPts, 50.0f);
+  buildBridgeTable();
   return true;
+}
+
+void MapData::buildBridgeTable() {
+  bridgeSegs.clear();
+  for (const Road& rd : roads) {
+    if ((rd.flags & 1) == 0 || rd.ptCount < 2) continue;
+    float totalLen = 0.0f;
+    for (uint32_t k = 0; k + 1 < rd.ptCount; k++) {
+      const RoadPt& a = roadPts[rd.firstPt + k];
+      const RoadPt& b = roadPts[rd.firstPt + k + 1];
+      totalLen += std::hypot(b.x - a.x, b.z - a.z);
+    }
+    if (totalLen < 0.5f) continue;
+
+    const bool elevated = (totalLen >= 20.0f);
+    const float ramp = elevated ? std::min(totalLen * 0.30f, 18.0f) : 1.0f;
+    const float halfW = std::max(2.2f, rd.lanes * 1.85f);
+
+    auto heightAtS = [&](float s) -> float {
+      if (!elevated) return 0.06f;
+      float t = 1.0f;
+      if (s < ramp) t = s / ramp;
+      else if (totalLen - s < ramp) t = (totalLen - s) / ramp;
+      t = clampf(t, 0.0f, 1.0f);
+      // Smoothstep ramp so cars enter/exit bridges smoothly.
+      t = t * t * (3.0f - 2.0f * t);
+      return lerpf(0.06f, 3.20f, t);
+    };
+
+    float acc = 0.0f;
+    for (uint32_t k = 0; k + 1 < rd.ptCount; k++) {
+      const RoadPt& a = roadPts[rd.firstPt + k];
+      const RoadPt& b = roadPts[rd.firstPt + k + 1];
+      const float segLen = std::hypot(b.x - a.x, b.z - a.z);
+      if (segLen < 0.3f) {
+        acc += segLen;
+        continue;
+      }
+      const int steps = elevated ? std::max(1, static_cast<int>(std::ceil(segLen / 12.0f))) : 1;
+      for (int st = 0; st < steps; st++) {
+        const float u0 = static_cast<float>(st) / steps;
+        const float u1 = static_cast<float>(st + 1) / steps;
+        BridgeSeg seg;
+        seg.ax = lerpf(a.x, b.x, u0);
+        seg.az = lerpf(a.z, b.z, u0);
+        seg.bx = lerpf(a.x, b.x, u1);
+        seg.bz = lerpf(a.z, b.z, u1);
+        seg.halfW = halfW;
+        seg.ya = heightAtS(acc + segLen * u0);
+        seg.yb = heightAtS(acc + segLen * u1);
+        seg.elevated = elevated;
+        bridgeSegs.push_back(seg);
+      }
+      acc += segLen;
+    }
+  }
 }
 
 void BuildingGrid::build(const std::vector<Building>& buildings,
@@ -153,6 +211,10 @@ void BuildingGrid::build(const std::vector<Building>& buildings,
   cell_ = cellSize > 1.0f ? cellSize : 50.0f;
   cellStart_.clear();
   items_.clear();
+  collStart_.clear();
+  collItems_.clear();
+  stamp_.clear();
+  curStamp_ = 1;
   if (buildings.empty() || pts.empty()) { nx_ = nz_ = 0; return; }
 
   float minX = 1e30f, maxX = -1e30f, minZ = 1e30f, maxZ = -1e30f;
@@ -172,6 +234,7 @@ void BuildingGrid::build(const std::vector<Building>& buildings,
 
   const size_t cells = static_cast<size_t>(nx_) * static_cast<size_t>(nz_);
   std::vector<uint32_t> counts(cells + 1, 0);
+  std::vector<uint32_t> collCounts(cells + 1, 0);
 
   auto cellOf = [&](float x, float z, int& cx, int& cz) {
     cx = static_cast<int>((x - minX_) / cell_);
@@ -182,29 +245,65 @@ void BuildingGrid::build(const std::vector<Building>& buildings,
     if (cz >= nz_) cz = nz_ - 1;
   };
 
-  // Size the grid by each building's centroid cell (they are small relative to
-  // the 50 m cells, so a single cell per building is enough for culling and
-  // collision broad phase).
+  // Centroid cell for rendering chunks (each building rendered once), plus
+  // full AABB cell span for collision broad phase (large buildings never missed).
   std::vector<int> bcell(buildings.size(), 0);
+  struct Span { int x0, z0, x1, z1; };
+  std::vector<Span> bspan(buildings.size());
+  size_t totalCollRefs = 0;
   for (size_t i = 0; i < buildings.size(); i++) {
     const Building& b = buildings[i];
     float sx = 0, sz = 0;
+    float bMinX = 1e30f, bMaxX = -1e30f, bMinZ = 1e30f, bMaxZ = -1e30f;
     const uint32_t n = b.ptCount;
     for (uint32_t k = 0; k < n; k++) {
-      sx += pts[b.firstPt + k].x;
-      sz += pts[b.firstPt + k].z;
+      const float vx = pts[b.firstPt + k].x;
+      const float vz = pts[b.firstPt + k].z;
+      sx += vx;
+      sz += vz;
+      if (vx < bMinX) bMinX = vx;
+      if (vx > bMaxX) bMaxX = vx;
+      if (vz < bMinZ) bMinZ = vz;
+      if (vz > bMaxZ) bMaxZ = vz;
     }
     int cx, cz;
     cellOf(sx / n, sz / n, cx, cz);
     const int c = cz * nx_ + cx;
     bcell[i] = c;
     counts[c + 1]++;
+
+    Span sp;
+    cellOf(bMinX, bMinZ, sp.x0, sp.z0);
+    cellOf(bMaxX, bMaxZ, sp.x1, sp.z1);
+    bspan[i] = sp;
+    for (int gz = sp.z0; gz <= sp.z1; gz++) {
+      for (int gx = sp.x0; gx <= sp.x1; gx++) {
+        collCounts[gz * nx_ + gx + 1]++;
+        totalCollRefs++;
+      }
+    }
   }
-  for (size_t c = 0; c < cells; c++) counts[c + 1] += counts[c];
+  for (size_t c = 0; c < cells; c++) {
+    counts[c + 1] += counts[c];
+    collCounts[c + 1] += collCounts[c];
+  }
   cellStart_ = counts;
   items_.resize(buildings.size());
   std::vector<uint32_t> cursor(cellStart_.begin(), cellStart_.end() - 1);
   for (size_t i = 0; i < buildings.size(); i++) items_[cursor[bcell[i]]++] = static_cast<uint32_t>(i);
+
+  collStart_ = collCounts;
+  collItems_.resize(totalCollRefs);
+  std::vector<uint32_t> collCursor(collStart_.begin(), collStart_.end() - 1);
+  for (size_t i = 0; i < buildings.size(); i++) {
+    const Span& sp = bspan[i];
+    for (int gz = sp.z0; gz <= sp.z1; gz++) {
+      for (int gx = sp.x0; gx <= sp.x1; gx++) {
+        collItems_[collCursor[gz * nx_ + gx]++] = static_cast<uint32_t>(i);
+      }
+    }
+  }
+  stamp_.assign(buildings.size(), 0u);
 }
 
 void BuildingGrid::cellRange(float x, float z, float radius, int& x0, int& z0,
@@ -277,9 +376,6 @@ bool pushCircleOutOfPolygon(const MapData& map, const Building& b, float x, floa
   if (bestD2 > radius * radius && !inside) return false;
 
   if (inside) {
-    // Step through the nearest edge point and then clear of it by the radius.
-    // Using the point->edge vector keeps this correct for either ring winding,
-    // which matters because OSM rings are not consistently oriented.
     const float d = std::sqrt(bestD2);
     float ux, uz;
     if (d > 1e-3f) {
@@ -330,8 +426,41 @@ bool MapData::nearestRoadPoint(float x, float z, float maxDist, float* outX,
   return found;
 }
 
+bool MapData::onBridge(float x, float z) const {
+  for (const BridgeSeg& seg : bridgeSegs) {
+    const float ex = seg.bx - seg.ax, ez = seg.bz - seg.az;
+    const float len2 = ex * ex + ez * ez;
+    if (len2 < 1e-4f) continue;
+    const float t = clampf(((x - seg.ax) * ex + (z - seg.az) * ez) / len2, 0.0f, 1.0f);
+    const float px = seg.ax + ex * t, pz = seg.az + ez * t;
+    const float r = seg.halfW + 0.8f;
+    if ((x - px) * (x - px) + (z - pz) * (z - pz) <= r * r) return true;
+  }
+  return false;
+}
+
+float MapData::roadSurfaceY(float x, float z) const {
+  float bestY = 0.06f;
+  float bestD2 = 1e30f;
+  for (const BridgeSeg& seg : bridgeSegs) {
+    if (!seg.elevated) continue;
+    const float ex = seg.bx - seg.ax, ez = seg.bz - seg.az;
+    const float len2 = ex * ex + ez * ez;
+    if (len2 < 1e-4f) continue;
+    const float t = clampf(((x - seg.ax) * ex + (z - seg.az) * ez) / len2, 0.0f, 1.0f);
+    const float px = seg.ax + ex * t, pz = seg.az + ez * t;
+    const float d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
+    const float r = seg.halfW + 0.8f;
+    if (d2 <= r * r && d2 < bestD2) {
+      bestD2 = d2;
+      bestY = lerpf(seg.ya, seg.yb, t);
+    }
+  }
+  return bestY;
+}
 
 bool MapData::inWater(float x, float z) const {
+  if (onBridge(x, z)) return false;
   for (const WaterPoly& w : waters) {
     if (pointInPolygon(waterPts, w.firstPt, w.ptCount, x, z)) return true;
   }

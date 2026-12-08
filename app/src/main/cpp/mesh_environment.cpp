@@ -239,20 +239,7 @@ void EnvironmentMeshLibrary::populateFromMap(const MapData& map,
       float yaw = std::atan2(dx, dz);
       float nx = -dz / segLen, nz = dx / segLen;
 
-      // Detailed 3D bridge deck, piers & guardrails on OSM bridge ways
-      if (isBridge) {
-        V3 mid = v3((a.x + b.x) * 0.5f, 3.2f, (a.z + b.z) * 0.5f);
-        M4 rot = matMul(matTranslate(mid), matRotY(yaw));
-        brBuilder.setMaterial(mat::concrete({0.64f, 0.64f, 0.62f}));
-        brBuilder.addBox(v3(0, 0, 0), v3(roadHalfW * 2.15f, 0.55f, segLen + 0.4f), &rot);
-        brBuilder.setMaterial(mat::steel());
-        brBuilder.addBox(v3(-roadHalfW, 0.65f, 0), v3(0.18f, 0.85f, segLen), &rot);
-        brBuilder.addBox(v3(roadHalfW, 0.65f, 0), v3(0.18f, 0.85f, segLen), &rot);
-        if (pi % 2 == 0) {
-          brBuilder.setMaterial(mat::concrete({0.58f, 0.58f, 0.56f}));
-          brBuilder.addCylinder(v3(a.x, 0, a.z), 0.75f, 0.65f, 3.1f, 8);
-        }
-      }
+      (void)isBridge;
 
       // Place street lamps, trees, utility poles, drainage covers, signs along major/medium roads
       if (r.cls <= ROAD_RESIDENTIAL) {
@@ -321,6 +308,32 @@ void EnvironmentMeshLibrary::populateFromMap(const MapData& map,
         }
       }
     }
+  }
+
+  // Build bridges from map.bridgeSegs so visual deck matches map.roadSurfaceY() 100%
+  for (size_t bi = 0; bi < map.bridgeSegs.size(); bi++) {
+    const BridgeSeg& seg = map.bridgeSegs[bi];
+    float dx = seg.bx - seg.ax, dz = seg.bz - seg.az;
+    float segLen = std::sqrt(dx * dx + dz * dz);
+    if (segLen < 0.3f) continue;
+    float yaw = std::atan2(dx, dz);
+    float midY = (seg.ya + seg.yb) * 0.5f;
+    float dy = seg.yb - seg.ya;
+    float len3d = std::sqrt(segLen * segLen + dy * dy);
+    float pitch = -std::atan2(dy, segLen);
+    M4 rot = matMul(matTranslate(v3((seg.ax + seg.bx) * 0.5f, midY, (seg.az + seg.bz) * 0.5f)),
+                    matMul(matRotY(yaw), matRotX(pitch)));
+    if (seg.elevated) {
+      brBuilder.setMaterial(mat::concrete({0.52f, 0.53f, 0.54f}));
+      brBuilder.addBox(v3(0, -0.275f, 0), v3(seg.halfW * 2.10f, 0.55f, len3d + 0.4f), &rot);
+      if (seg.ya > 1.2f && (bi % 2 == 0)) {
+        brBuilder.setMaterial(mat::concrete({0.58f, 0.58f, 0.56f}));
+        brBuilder.addCylinder(v3(seg.ax, 0.0f, seg.az), 0.75f, 0.65f, seg.ya - 0.1f, 8);
+      }
+    }
+    brBuilder.setMaterial(mat::steel());
+    brBuilder.addBox(v3(-seg.halfW, 0.42f, 0), v3(0.18f, 0.80f, len3d), &rot);
+    brBuilder.addBox(v3(seg.halfW, 0.42f, 0), v3(0.18f, 0.80f, len3d), &rot);
   }
 
   outPowerLines.computeBounds();

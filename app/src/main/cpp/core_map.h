@@ -50,21 +50,42 @@ struct WaterPoly {
   uint32_t ptCount = 0;
 };
 
+struct BridgeSeg {
+  float ax = 0, az = 0;
+  float bx = 0, bz = 0;
+  float halfW = 4.0f;
+  float ya = 0.06f;
+  float yb = 0.06f;
+  bool elevated = false;
+};
+
 // Grid index used for both rendering chunks and collision broad phase.
 class BuildingGrid {
  public:
   void build(const std::vector<Building>& buildings,
              const std::vector<RoadPt>& pts, float cellSize);
   void cellRange(float x, float z, float radius, int& x0, int& z0, int& x1, int& z1) const;
-  // Calls fn(index) for every building whose cell overlaps the query box.
+  // Calls fn(index) once for every building whose footprint overlaps the query box.
   template <typename Fn>
   void query(float x, float z, float radius, Fn fn) const {
+    if (collItems_.empty() || nx_ <= 0 || nz_ <= 0) return;
     int x0, z0, x1, z1;
     cellRange(x, z, radius, x0, z0, x1, z1);
+    curStamp_++;
+    if (curStamp_ == 0) {
+      std::fill(stamp_.begin(), stamp_.end(), 0u);
+      curStamp_ = 1;
+    }
     for (int cz = z0; cz <= z1; cz++) {
       for (int cx = x0; cx <= x1; cx++) {
         const int c = cz * nx_ + cx;
-        for (uint32_t k = cellStart_[c]; k < cellStart_[c + 1]; k++) fn(items_[k]);
+        for (uint32_t k = collStart_[c]; k < collStart_[c + 1]; k++) {
+          const uint32_t idx = collItems_[k];
+          if (stamp_[idx] != curStamp_) {
+            stamp_[idx] = curStamp_;
+            fn(idx);
+          }
+        }
       }
     }
   }
@@ -87,6 +108,10 @@ class BuildingGrid {
   int nx_ = 0, nz_ = 0;
   std::vector<uint32_t> cellStart_;
   std::vector<uint32_t> items_;
+  std::vector<uint32_t> collStart_;
+  std::vector<uint32_t> collItems_;
+  mutable std::vector<uint32_t> stamp_;
+  mutable uint32_t curStamp_ = 1;
 };
 
 class MapData {
@@ -101,6 +126,7 @@ class MapData {
   std::vector<RoadPt> buildPts;
   std::vector<WaterPoly> waters;
   std::vector<RoadPt> waterPts;
+  std::vector<BridgeSeg> bridgeSegs;
 
   BuildingGrid grid;
 
@@ -115,10 +141,13 @@ class MapData {
                         float* outX, float* outZ, float* outHeading) const;
 
   bool drivable(uint8_t cls) const { return cls <= ROAD_RESIDENTIAL; }
+  bool onBridge(float x, float z) const;
+  float roadSurfaceY(float x, float z) const;
   bool inWater(float x, float z) const;
   float roadWidth(uint8_t cls) const;
 
  private:
+  void buildBridgeTable();
   const char* lastError_ = "";
 };
 
