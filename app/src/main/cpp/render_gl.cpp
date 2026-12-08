@@ -11,6 +11,7 @@
 #include "actor_atlas_gen.h"
 #include "car_atlas_gen.h"
 #include "core_math.h"
+#include "pp_image.h"
 
 namespace pp {
 namespace {
@@ -40,6 +41,8 @@ precision highp float;
 in vec2 vUV; in vec3 vTint; in vec3 vWorld; in vec4 vShadowCoord;
 uniform sampler2D uTex;
 uniform sampler2D uShadowTex;
+uniform sampler2D uAsphaltTex;
+uniform sampler2D uAsphaltNorm;
 uniform vec3 uCam; uniform vec3 uFogColor; uniform float uFog;
 uniform float uAlphaTest;
 uniform vec3 uDayColor;
@@ -77,11 +80,8 @@ void main() {
     flatAlpha = clamp(-vUV.y, 0.0, 1.0);
     if (flatAlpha > 0.98 && vWorld.y < 0.25) {
       isRoadSurface = true;
-      // Procedural realistic asphalt grain + macro variation
-      float nFine = texNoise(vWorld.xz * 7.5);
-      float nMid = texNoise(vWorld.xz * 1.1);
-      float grain = mix(0.86, 1.12, nFine * 0.65 + nMid * 0.35);
-      c *= grain;
+      vec3 asp = texture(uAsphaltTex, vWorld.xz * 0.16).rgb;
+      c = mix(c, c * (asp * 3.8), 0.72);
     }
   } else {
     vec4 t = texture(uTex, vUV);
@@ -107,12 +107,14 @@ void main() {
   float baseAO = (vUV.x >= 0.0) ? mix(0.76, 1.0, smoothstep(0.0, 2.2, vWorld.y)) : 1.0;
   c = c * (sunLight + skyAmb * 0.32) * baseAO;
 
-  // Subtle asphalt sun sheen on roads
+  // Normal-mapped asphalt sun sheen on roads
   if (isRoadSurface) {
+    vec4 nm = texture(uAsphaltNorm, vWorld.xz * 0.16);
+    vec3 aspN = normalize(vec3((nm.x * 2.0 - 1.0) * 0.35, 1.0, (nm.y * 2.0 - 1.0) * 0.35));
     vec3 V = normalize(uCam - vWorld);
     vec3 H = normalize(V + L);
-    float spec = pow(max(dot(vec3(0.0, 1.0, 0.0), H), 0.0), 28.0) * (1.0 - uNight) * sh;
-    c += uDayColor * spec * 0.14;
+    float spec = pow(max(dot(aspN, H), 0.0), mix(18.0, 44.0, 1.0 - nm.a)) * (1.0 - uNight) * sh;
+    c += uDayColor * spec * 0.18;
   }
 
   // Warm street-lamp glow pools along roads at night
@@ -139,6 +141,7 @@ const char* kGroundFS = R"GLSL(#version 300 es
 precision highp float;
 in vec3 vWorld;
 uniform vec3 uCam; uniform vec3 uFogColor; uniform float uFog;
+uniform sampler2D uGrassTex;
 out vec4 o;
 float hash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 8734.53); }
 float noise(vec2 p) {
@@ -152,7 +155,8 @@ void main() {
   float n = noise(p * 0.35) * 0.5 + noise(p * 1.7) * 0.3 + noise(p * 9.0) * 0.2;
   vec3 dirt = vec3(0.20, 0.18, 0.15);
   vec3 paving = vec3(0.30, 0.29, 0.27);
-  vec3 col = mix(dirt, paving, smoothstep(0.30, 0.70, n));
+  vec3 grass = texture(uGrassTex, p * 0.09).rgb;
+  vec3 col = mix(dirt, mix(paving, grass * 1.15, 0.65), smoothstep(0.28, 0.72, n));
   // faint paving joints every 3 m
   vec2 g = abs(fract(p / 3.0) - 0.5);
   col *= 0.93 + 0.07 * step(0.45, max(g.x, g.y));
@@ -392,9 +396,11 @@ uniform float uFog;
 uniform float uNight;
 uniform vec3 uPaint;
 uniform float uUsePaint;
+uniform float uAlbedoMode;
 uniform sampler2D uNormTex;
 uniform sampler2D uSurfTex;
 uniform sampler2D uShadowTex;
+uniform sampler2D uAlbedoTex;
 out vec4 o;
 float sampleShadow(vec4 sc, float NdotL) {
   vec3 proj = sc.xyz / sc.w;
@@ -446,6 +452,15 @@ void main() {
   float VdotH = max(dot(V, H), 0.0);
 
   vec3 albedo = vColor;
+  if (uAlbedoMode > 0.5 && uAlbedoMode < 1.5) {
+    vec2 triUV = (abs(N.y) > 0.7) ? vWorld.xz * 0.28 : vec2(vWorld.x + vWorld.z, vWorld.y) * 0.28;
+    vec3 st = texture(uAlbedoTex, triUV).rgb;
+    albedo = mix(albedo, st * 1.15, 0.65);
+  } else if (uAlbedoMode > 1.5 && vColor.g > vColor.r * 1.15 && vWorld.y > 2.2) {
+    vec4 fol = texture(uAlbedoTex, vWorld.xz * 0.45 + vWorld.y * 0.35);
+    if (fol.a < 0.32) discard;
+    albedo = mix(albedo, fol.rgb * 1.15, 0.75);
+  }
   if (uUsePaint > 0.5 && metal > 0.38 && metal < 0.46 && rough < 0.22) {
     albedo = uPaint;
   }
@@ -618,25 +633,23 @@ V3 roadTint(uint8_t cls) {
 
 // ---------------------------------------------------------------- setup ----
 
-bool Renderer::loadTexture(const std::vector<uint8_t>& bytes, unsigned int* tex) {
-  if (bytes.size() < 14) { error_ = "texture too small"; return false; }
-  if (std::memcmp(bytes.data(), "PPTX0001", 8) != 0) { error_ = "texture bad magic"; return false; }
-  uint16_t w = 0, h = 0;
-  std::memcpy(&w, bytes.data() + 8, 2);
-  std::memcpy(&h, bytes.data() + 10, 2);
-  const size_t need = 14 + static_cast<size_t>(w) * h * 4;
-  if (w == 0 || h == 0 || bytes.size() < need) { error_ = "texture truncated"; return false; }
-
+bool Renderer::loadTexture(const std::vector<uint8_t>& bytes, unsigned int* tex, bool repeat) {
+  int w = 0, h = 0;
+  std::vector<uint8_t> rgba;
+  if (!decodeImageRGBA(bytes.data(), bytes.size(), &w, &h, &rgba)) {
+    error_ = "texture decode failed";
+    return false;
+  }
   glGenTextures(1, tex);
   glBindTexture(GL_TEXTURE_2D, *tex);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE,
-               bytes.data() + 14);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
   glGenerateMipmap(GL_TEXTURE_2D);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  const GLint wrap = repeat ? GL_REPEAT : GL_CLAMP_TO_EDGE;
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
   return true;
 }
 
@@ -660,7 +673,10 @@ bool Renderer::init(const AssetLoader& loader) {
   uTexNight_ = glGetUniformLocation(texProg_, "uNight");
   uTexLightVP_ = glGetUniformLocation(texProg_, "uLightVP");
   uTexShadowTex_ = glGetUniformLocation(texProg_, "uShadowTex");
+  uTexAsphalt_ = glGetUniformLocation(texProg_, "uAsphaltTex");
+  uTexAsphaltNorm_ = glGetUniformLocation(texProg_, "uAsphaltNorm");
   uGroundMvp_ = glGetUniformLocation(groundProg_, "uMVP");
+  uGroundGrass_ = glGetUniformLocation(groundProg_, "uGrassTex");
   uGroundCam_ = glGetUniformLocation(groundProg_, "uCam");
   uGroundFog_ = glGetUniformLocation(groundProg_, "uFog");
   uGroundFogColor_ = glGetUniformLocation(groundProg_, "uFogColor");
@@ -688,6 +704,8 @@ bool Renderer::init(const AssetLoader& loader) {
   uPbrShadowTex_ = glGetUniformLocation(pbrProg_, "uShadowTex");
   uPbrPaint_ = glGetUniformLocation(pbrProg_, "uPaint");
   uPbrUsePaint_ = glGetUniformLocation(pbrProg_, "uUsePaint");
+  uPbrAlbedoTex_ = glGetUniformLocation(pbrProg_, "uAlbedoTex");
+  uPbrAlbedoMode_ = glGetUniformLocation(pbrProg_, "uAlbedoMode");
   uShadMvp_ = glGetUniformLocation(shadowProg_, "uMVP");
 
   std::vector<uint8_t> bytes;
@@ -702,6 +720,12 @@ bool Renderer::init(const AssetLoader& loader) {
   bytes.clear();
   if (!loader("tex/actor_atlas.pptex", bytes)) { error_ = "missing actor atlas"; return false; }
   if (!loadTexture(bytes, &actorTex_)) return false;
+  if (loader("tex/asphalt_albedo.png", bytes)) loadTexture(bytes, &asphaltTex_, true);
+  if (loader("tex/asphalt_normal.png", bytes)) loadTexture(bytes, &asphaltNormTex_, true);
+  if (loader("tex/grass_albedo.png", bytes)) loadTexture(bytes, &grassTex_, true);
+  if (loader("tex/foliage_albedo.png", bytes)) loadTexture(bytes, &foliageTex_, true);
+  if (loader("tex/monument_stone_albedo.png", bytes)) loadTexture(bytes, &monumentTex_, true);
+  if (loader("tex/glass_facade_albedo.png", bytes)) loadTexture(bytes, &glassFacadeTex_, true);
 
   glGenBuffers(1, &groundVbo_);
   glGenBuffers(1, &fullVbo_);
@@ -809,6 +833,12 @@ void Renderer::shutdown() {
   if (carTex_) glDeleteTextures(1, &carTex_);
   if (treeTex_) glDeleteTextures(1, &treeTex_);
   if (actorTex_) glDeleteTextures(1, &actorTex_);
+  if (asphaltTex_) glDeleteTextures(1, &asphaltTex_);
+  if (asphaltNormTex_) glDeleteTextures(1, &asphaltNormTex_);
+  if (grassTex_) glDeleteTextures(1, &grassTex_);
+  if (foliageTex_) glDeleteTextures(1, &foliageTex_);
+  if (monumentTex_) glDeleteTextures(1, &monumentTex_);
+  if (glassFacadeTex_) glDeleteTextures(1, &glassFacadeTex_);
   if (pbrNormTex_) glDeleteTextures(1, &pbrNormTex_);
   if (pbrSurfTex_) glDeleteTextures(1, &pbrSurfTex_);
   if (shadowDepthTex_) glDeleteTextures(1, &shadowDepthTex_);
@@ -1496,8 +1526,9 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
   glUniform1f(uPbrFog_, kFogDensity);
   glUniform1f(uPbrNight_, night);
 
+  glUniform1f(uPbrAlbedoMode_, 0.0f);
   glActiveTexture(GL_TEXTURE0);
-  glBindTexture(GL_TEXTURE_2D, pbrNormTex_);
+  glBindTexture(GL_TEXTURE_2D, asphaltNormTex_ ? asphaltNormTex_ : pbrNormTex_);
   glUniform1i(uPbrNormTex_, 0);
   glActiveTexture(GL_TEXTURE1);
   glBindTexture(GL_TEXTURE_2D, pbrSurfTex_);
@@ -1519,8 +1550,15 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
     if (dist > 2200.0f) continue;
     int lod = lm.lodGroup.selectLOD(dist);
     M4 model = matMul(matTranslate(lm.worldPos), matRotY(lm.yaw));
+    if (monumentTex_) {
+      glActiveTexture(GL_TEXTURE3);
+      glBindTexture(GL_TEXTURE_2D, monumentTex_);
+      glUniform1i(uPbrAlbedoTex_, 3);
+      glUniform1f(uPbrAlbedoMode_, 1.0f);
+    }
     drawGpuMesh(landmarkGpu_[i][lod], model, vp);
   }
+  glUniform1f(uPbrAlbedoMode_, 0.0f);
 
   // 2. 3D Trees & Street Furniture with LOD0-LOD3 & distance culling
   for (const auto& p : propInstances_) {
@@ -1531,8 +1569,17 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
     float dist = std::sqrt(dist2);
     int lod = envLib_.getProp(p.kind).selectLOD(dist);
     M4 model = matMul(matTranslate(p.pos), matMul(matRotY(p.yaw), matScale(v3(p.scale, p.scale, p.scale))));
+    if (p.kind == PROP_TREE && foliageTex_) {
+      glActiveTexture(GL_TEXTURE3);
+      glBindTexture(GL_TEXTURE_2D, foliageTex_);
+      glUniform1i(uPbrAlbedoTex_, 3);
+      glUniform1f(uPbrAlbedoMode_, 2.0f);
+    } else {
+      glUniform1f(uPbrAlbedoMode_, 0.0f);
+    }
     drawGpuMesh(propGpu_[p.kind][lod], model, vp);
   }
+  glUniform1f(uPbrAlbedoMode_, 0.0f);
 
   // 3. Player & Traffic 3D Vehicles + Separate Animated Wheels (LOD0-LOD3)
   auto drawVehicle = [&](int modelId, float x, float z, float heading, float steerAng, float spinAng) {
@@ -2299,6 +2346,9 @@ void Renderer::draw(const Game& game, const HudState& hud, float timeSeconds) {
 
   // Ground.
   glUseProgram(groundProg_);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, grassTex_ ? grassTex_ : facadeTex_);
+  glUniform1i(uGroundGrass_, 0);
   glUniformMatrix4fv(uGroundMvp_, 1, GL_FALSE, vp.m);
   glUniform3f(uGroundCam_, eye.x, eye.y, eye.z);
   glUniform3f(uGroundFogColor_, fogColor.x, fogColor.y, fogColor.z);
@@ -2338,6 +2388,12 @@ void Renderer::draw(const Game& game, const HudState& hud, float timeSeconds) {
   glActiveTexture(GL_TEXTURE2);
   glBindTexture(GL_TEXTURE_2D, shadowDepthTex_);
   glUniform1i(uTexShadowTex_, 2);
+  glActiveTexture(GL_TEXTURE3);
+  glBindTexture(GL_TEXTURE_2D, asphaltTex_ ? asphaltTex_ : facadeTex_);
+  glUniform1i(uTexAsphalt_, 3);
+  glActiveTexture(GL_TEXTURE4);
+  glBindTexture(GL_TEXTURE_2D, asphaltNormTex_ ? asphaltNormTex_ : pbrNormTex_);
+  glUniform1i(uTexAsphaltNorm_, 4);
   glActiveTexture(GL_TEXTURE0);
 
   glUniform1f(uTexAlpha_, 0.0f);

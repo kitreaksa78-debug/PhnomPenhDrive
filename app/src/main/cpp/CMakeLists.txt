@@ -34,5 +34,6 @@ target_link_libraries(ppdrive
     ${log-lib}
     ${gles3-lib}
     ${egl-lib}
+    z
     m
 )

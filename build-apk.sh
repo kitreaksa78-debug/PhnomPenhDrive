@@ -41,6 +41,7 @@ cp app/src/main/assets/map.ppmap "$STAGE/"
 cp app/src/main/assets/tex/facade_atlas.pptex "$STAGE/tex/"
 cp app/src/main/assets/tex/car_atlas.pptex "$STAGE/tex/"
 cp app/src/main/assets/tex/tree.pptex "$STAGE/tex/"
+cp app/src/main/assets/tex/*.png "$STAGE/tex/" 2>/dev/null || true
 cp app/src/main/assets/tex/actor_atlas.pptex "$STAGE/tex/"
 if [ -f app/src/main/assets/CREDITS.txt ]; then
   cp app/src/main/assets/CREDITS.txt "$STAGE/CREDITS.txt"
@@ -68,14 +69,14 @@ echo "[3/7] lib$LIB.so (arm64-v8a)"
   -Wall -Wextra -Wno-unused-parameter \
   -I"$GLUE" -Iapp/src/main/cpp \
   $SRC "$BUILD/glue64.o" -o "$LIB64" \
-  -landroid -llog -lGLESv3 -lEGL -lm -static-libstdc++ -u ANativeActivity_onCreate
+  -landroid -llog -lGLESv3 -lEGL -lz -lm -static-libstdc++ -u ANativeActivity_onCreate
 
 echo "[4/7] lib$LIB.so (armeabi-v7a)"
 "$TC/bin/clang++" --target=armv7a-linux-androideabi$API -fPIC -shared -O2 -std=c++17 \
   -Wall -Wextra -Wno-unused-parameter \
   -I"$GLUE" -Iapp/src/main/cpp \
   $SRC "$BUILD/glue32.o" -o "$LIB32" \
-  -landroid -llog -lGLESv3 -lEGL -lm -static-libstdc++ -u ANativeActivity_onCreate
+  -landroid -llog -lGLESv3 -lEGL -lz -lm -static-libstdc++ -u ANativeActivity_onCreate
 
 echo "[5/7] MainActivity + dex"
 "$JAVA_HOME/bin/javac" -source 8 -target 8 -bootclasspath "$AJ" -d "$BUILD/java" \

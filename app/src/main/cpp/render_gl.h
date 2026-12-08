@@ -60,7 +60,7 @@ class Renderer {
     uint32_t lastSeen = 0;
   };
 
-  bool loadTexture(const std::vector<uint8_t>& bytes, unsigned int* tex);
+  bool loadTexture(const std::vector<uint8_t>& bytes, unsigned int* tex, bool repeat = false);
   void uploadGpuMesh(const MeshData& src, GpuMesh* out);
   void deleteGpuMesh(GpuMesh* m);
   void uploadPbrLibraries();
@@ -82,6 +82,7 @@ class Renderer {
   unsigned int pbrProg_ = 0, shadowProg_ = 0;
   unsigned int shadowFbo_ = 0, shadowDepthTex_ = 0;
   unsigned int facadeTex_ = 0, carTex_ = 0, treeTex_ = 0, actorTex_ = 0;
+  unsigned int asphaltTex_ = 0, asphaltNormTex_ = 0, grassTex_ = 0, foliageTex_ = 0, monumentTex_ = 0, glassFacadeTex_ = 0;
   unsigned int pbrNormTex_ = 0, pbrSurfTex_ = 0;
   unsigned int roadVbo_ = 0, waterVbo_ = 0, groundVbo_ = 0, fullVbo_ = 0;
   unsigned int hudVbo_ = 0, minimapVbo_ = 0, shadowVbo_ = 0;
@@ -117,8 +118,8 @@ class Renderer {
 
   // Uniforms (locations cached at init)
   int uTexMvp_ = -1, uTexTex_ = -1, uTexCam_ = -1, uTexFog_ = -1, uTexFogColor_ = -1,
-      uTexAlpha_ = -1, uTexDay_ = -1, uTexNight_ = -1, uTexLightVP_ = -1, uTexShadowTex_ = -1;
-  int uGroundMvp_ = -1, uGroundCam_ = -1, uGroundFog_ = -1, uGroundFogColor_ = -1;
+      uTexAlpha_ = -1, uTexDay_ = -1, uTexNight_ = -1, uTexLightVP_ = -1, uTexShadowTex_ = -1, uTexAsphalt_ = -1, uTexAsphaltNorm_ = -1;
+  int uGroundMvp_ = -1, uGroundCam_ = -1, uGroundFog_ = -1, uGroundFogColor_ = -1, uGroundGrass_ = -1;
   int uWaterMvp_ = -1, uWaterCam_ = -1, uWaterTime_ = -1, uWaterFog_ = -1, uWaterFogColor_ = -1;
   int uHudMvp_ = -1, uHudClip_ = -1;
   int uSkySun_ = -1, uSkyAspect_ = -1, uSkyNight_ = -1;
@@ -127,7 +128,7 @@ class Renderer {
   int uPbrMvp_ = -1, uPbrModel_ = -1, uPbrLightVP_ = -1, uPbrCam_ = -1, uPbrSun_ = -1;
   int uPbrDay_ = -1, uPbrFogColor_ = -1, uPbrFog_ = -1, uPbrNight_ = -1;
   int uPbrNormTex_ = -1, uPbrSurfTex_ = -1, uPbrShadowTex_ = -1;
-  int uPbrPaint_ = -1, uPbrUsePaint_ = -1;
+  int uPbrPaint_ = -1, uPbrUsePaint_ = -1, uPbrAlbedoTex_ = -1, uPbrAlbedoMode_ = -1;
   int uShadMvp_ = -1;
 };
 
