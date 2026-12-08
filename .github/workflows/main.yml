@@ -11,6 +11,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      - uses: android-actions/setup-android@v3
       - uses: nttld/setup-ndk@v1
         id: ndk
         with:
@@ -19,9 +20,10 @@ jobs:
       - name: Unzip & Build APK
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
         run: |
           unzip -o "PhnomPenhDrive_BuildAPK*.zip"
-          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          yes | sdkmanager "platforms;android-34" "build-tools;34.0.0" > /dev/null
           chmod +x build-apk.sh
           bash build-apk.sh
       - name: Upload APK
