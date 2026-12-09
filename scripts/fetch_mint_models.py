@@ -137,13 +137,16 @@ def find_glb_url_on_mint_page(slug: str) -> str:
     page_url = f"https://mint.gg/free-3d-models/{slug}"
     html = fetch_bytes(page_url, timeout=20).decode("utf-8", errors="ignore")
     for pat in (
+        r'(https?://[^\s"\'<>]+/owned-artifacts/[a-f0-9]{16,128}(?:\?[^\s"\'<>]*)?)',
+        r'["\'](/owned-artifacts/[a-f0-9]{16,128}(?:\?[^"\'<>]*)?)["\']',
+        r'<model-viewer[^>]+src=["\']([^"\']+)["\']',
         r'href=["\'](https?://[^"\']+\.glb(?:\?[^"\']*)?)["\']',
         r'(https?://[^\s"\'<>]+\.glb(?:\?[^\s"\'<>]*)?)',
         r'href=["\'](/[^"\']+\.glb(?:\?[^"\']*)?)["\']',
     ):
         m = re.search(pat, html, re.I)
         if m:
-            url = m.group(1)
+            url = m.group(1).replace("&amp;", "&")
             return ("https://mint.gg" + url) if url.startswith("/") else url
     return ""
 
@@ -316,8 +319,9 @@ def build_pack_and_atlas(glb_paths: list, mode: str, out_pack: str, out_atlas: s
     if not glb_paths:
         return 0
     rows = max(1, math.ceil(len(glb_paths) / cols))
-    atlas_w = cols * tile_px
-    atlas_h = rows * tile_px
+    atlas_w = 2048 if cols >= 8 else 1024
+    atlas_h = 2048 if rows >= 6 else 1024
+    tile_px = min(atlas_w // cols, atlas_h // rows)
     atlas = Image.new("RGBA", (atlas_w, atlas_h), (180, 180, 180, 255)) if Image is not None else None
 
     entries = []
@@ -338,7 +342,7 @@ def build_pack_and_atlas(glb_paths: list, mode: str, out_pack: str, out_atlas: s
             except Exception:
                 pass
 
-        uv_tile = (col / cols, row / rows, 1.0 / cols, 1.0 / rows)
+        uv_tile = ((col * tile_px) / atlas_w, (row * tile_px) / atlas_h, tile_px / atlas_w, tile_px / atlas_h)
 
         min_x = min(p[0] for p in pos); max_x = max(p[0] for p in pos)
         min_y = min(p[1] for p in pos); max_y = max(p[1] for p in pos)
