@@ -10,10 +10,8 @@ and packs them into fast Android OpenGL ES 3.0 LOD binary packs (.pppack + 2048x
   - app/src/main/assets/prop_pack.pppack + tex/prop_pack_atlas.png
   - app/src/main/assets/mint_manifest.json
 
-Runs automatically in GitHub Actions (.github/workflows/build-apk.yml),
-or manually on any machine with Python 3 + Pillow:
-  python3 scripts/fetch_mint_models.py --people 100 --vehicles 100 --props 30
-  python3 scripts/fetch_mint_models.py --local-human path/to/model.glb
+Uses curl (HTTP/2 + OpenSSL TLS) with urllib and headless Chrome fallbacks so
+GitHub Actions runners can fetch Mint.gg reliably without bot-blocking issues.
 """
 
 import argparse
@@ -23,7 +21,9 @@ import json
 import math
 import os
 import re
+import shutil
 import struct
+import subprocess
 import sys
 import urllib.request
 
@@ -37,9 +37,7 @@ ASSETS_DIR = os.path.join(ROOT, "app", "src", "main", "assets")
 TEX_DIR = os.path.join(ASSETS_DIR, "tex")
 CACHE_DIR = os.path.join(ROOT, "build", "mint_cache")
 
-HEADERS = {
-    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36"
-}
+UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
 PEOPLE_COLLECTIONS = [
     "https://mint.gg/free-3d-models/collection/people/realistic",
@@ -59,8 +57,34 @@ PROP_COLLECTIONS = [
     "https://mint.gg/free-3d-models/category/buildings",
 ]
 
-SEED_PEOPLE = [
-    "realistic-human",
+# Verified direct Mint.gg CDN GLB URLs (guarantee real models even if HTML crawling is rate-limited)
+DIRECT_PEOPLE = {
+    "realistic-human": "https://cdn.mint.gg/owned-artifacts/66a66d41a30b6a5bd779dc4ee29fdd227531e837ae01ad8a8e3ba9b9f8fb3c6b",
+    "realistic-young-black-man": "https://cdn.mint.gg/owned-artifacts/0b6b76619b7d387795458c8d842a054d549526ba7d8f7626550691be3c62f440",
+    "realistic-middle-aged-woman": "https://cdn.mint.gg/owned-artifacts/4be9e0f8de6316cccb2ccde36d7a667f6739966338ad0f5b0ccd377b16018f2d",
+    "realistic-male-body-model": "https://cdn.mint.gg/owned-artifacts/9cac30e546625e245083cfa106f9b263fbd166582b8c48ba0afaa549f6f3f3cc",
+    "human-figure-sitting-pose": "https://cdn.mint.gg/owned-artifacts/3019ec40068d0ddec80689b0a223eccb4cb3a897b868d8cb529243c7ce287304",
+    "low-poly-human-character": "https://cdn.mint.gg/owned-artifacts/1f3903d1fde8cc424dc3909ea71c156c8953c00944e9fe57ae17e9e2d5307294",
+}
+
+DIRECT_VEHICLES = {
+    "realistic-modern-car": "https://cdn.mint.gg/owned-artifacts/a60a5a2cef62fb81063937cdadca51d8dce06bd6f2336c466f22bbfd9282a922",
+    "silver-sedan-car": "https://cdn.mint.gg/owned-artifacts/f25096fa940b1ece067017b70fff6d9dff65aa610aabb08c3015b545d4a9c379",
+    "green-crossover-suv": "https://cdn.mint.gg/owned-artifacts/c27462ff81dab839bd081929a7254d01d67a88edfe565ad800e6b299a7328d9d",
+    "utility-service-truck": "https://cdn.mint.gg/owned-artifacts/8b75dc4e6ebf3e7ace1ef0e9080c6bdcde95acda4de5c10605bcc14c10809d8c",
+    "gold-sports-car": "https://cdn.mint.gg/owned-artifacts/aea794d9f72dc46ad1dbde93db24a3e51704af4e9482fdbe6dbda56c66b9b322",
+    "yellow-sports-car": "https://cdn.mint.gg/owned-artifacts/cf5985381df444d6869d04e90690da4eef504e944f8b3c659254025101774674",
+    "blue-street-motorbike": "https://cdn.mint.gg/owned-artifacts/3e7e6206c66300fda648a0570a411fcea5dd0d38b7c32edf48e53ae11aaf799e",
+    "red-commuter-motorcycle": "https://cdn.mint.gg/owned-artifacts/9038aeb64f021beff3d91a4d1485ec095ddbf77fa885dc6372aa889acb7efeeb",
+}
+
+DIRECT_PROPS = {
+    "coconut-palm-tree": "https://cdn.mint.gg/owned-artifacts/8e3682817ae6257ad8068014018cf68763474c16a1012e605f82f0763c232825",
+    "low-poly-beach-palm": "https://cdn.mint.gg/owned-artifacts/c02bf4404ec18f36cf26d0784aa59c135700dc053d538d47d003fa6862eec6e6",
+    "tropical-coconut-palm": "https://cdn.mint.gg/owned-artifacts/674232dc7087f438ef178c8493169d4ea69ca17039e5a5aa2f5555c3e1d76ddd",
+}
+
+SEED_PEOPLE = list(DIRECT_PEOPLE.keys()) + [
     "realistic-person",
     "realistic-guy",
     "army-soldier-in-desert-camouflage",
@@ -68,8 +92,7 @@ SEED_PEOPLE = [
     "athletic-female-base-mesh",
 ]
 
-SEED_VEHICLES = [
-    "silver-sedan-car",
+SEED_VEHICLES = list(DIRECT_VEHICLES.keys()) + [
     "blue-suv",
     "auto-rickshaw",
     "blue-sport-bike-motorcycle",
@@ -89,10 +112,45 @@ SKIP_PATH_PREFIXES = (
 )
 
 
-def fetch_bytes(url: str, timeout: int = 30) -> bytes:
-    req = urllib.request.Request(url, headers=HEADERS)
+def fetch_bytes(url: str, timeout: int = 35) -> bytes:
+    curl = shutil.which("curl")
+    if curl:
+        res = subprocess.run(
+            [
+                curl, "-fsSL", "--max-time", str(timeout),
+                "-A", UA,
+                "-H", "Accept: */*",
+                "-H", "Accept-Language: en-US,en;q=0.9",
+                url,
+            ],
+            capture_output=True,
+        )
+        if res.returncode == 0 and res.stdout:
+            return res.stdout
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read()
+
+
+def fetch_html_smart(url: str, timeout: int = 25) -> str:
+    try:
+        html = fetch_bytes(url, timeout=timeout).decode("utf-8", errors="ignore")
+        if "/free-3d-models/" in html or "owned-artifacts" in html:
+            return html
+    except Exception:
+        pass
+    chrome = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
+    if chrome:
+        try:
+            res = subprocess.run(
+                [chrome, "--headless", "--no-sandbox", "--disable-gpu", "--dump-dom", url],
+                capture_output=True, timeout=timeout,
+            )
+            if res.returncode == 0 and res.stdout:
+                return res.stdout.decode("utf-8", errors="ignore")
+        except Exception:
+            pass
+    return ""
 
 
 def discover_slugs_from_collections(urls, target_count: int, seed_slugs=None) -> list:
@@ -110,17 +168,15 @@ def discover_slugs_from_collections(urls, target_count: int, seed_slugs=None) ->
             if len(slugs) >= target_count:
                 break
             page_url = base_url if page == 1 else f"{base_url}?page={page}"
-            try:
-                html = fetch_bytes(page_url, timeout=20).decode("utf-8", errors="ignore")
-            except Exception as exc:
-                print(f"  [crawl-warn] {page_url}: {exc}")
+            html = fetch_html_smart(page_url, timeout=25)
+            if not html:
+                print(f"  [crawl-empty] {page_url}")
                 break
 
             found_on_page = 0
-            # Match /free-3d-models/<slug> links (single segment)
-            for m in re.finditer(r'href=["\'](?:https?://mint\.gg)?/free-3d-models/([a-z0-9][a-z0-9\-]{2,80})["\']', html, re.I):
+            for m in re.finditer(r'(?:https?://mint\.gg)?/free-3d-models/([a-z0-9][a-z0-9\-]{2,80})', html, re.I):
                 slug = m.group(1).strip("/").lower()
-                if any(slug.startswith(p) for p in SKIP_PATH_PREFIXES):
+                if any(slug.startswith(p) for p in SKIP_PATH_PREFIXES) or slug.endswith(".webp"):
                     continue
                 if slug not in seen:
                     seen.add(slug)
@@ -128,6 +184,7 @@ def discover_slugs_from_collections(urls, target_count: int, seed_slugs=None) ->
                     found_on_page += 1
                     if len(slugs) >= target_count:
                         break
+            print(f"  [crawl] {page_url} -> +{found_on_page} slugs (total {len(slugs)})")
             if found_on_page == 0:
                 break
     return slugs[:target_count]
@@ -135,7 +192,9 @@ def discover_slugs_from_collections(urls, target_count: int, seed_slugs=None) ->
 
 def find_glb_url_on_mint_page(slug: str) -> str:
     page_url = f"https://mint.gg/free-3d-models/{slug}"
-    html = fetch_bytes(page_url, timeout=20).decode("utf-8", errors="ignore")
+    html = fetch_html_smart(page_url, timeout=25)
+    if not html:
+        return ""
     for pat in (
         r'(https?://[^\s"\'<>]+/owned-artifacts/[a-f0-9]{16,128}(?:\?[^\s"\'<>]*)?)',
         r'["\'](/owned-artifacts/[a-f0-9]{16,128}(?:\?[^"\'<>]*)?)["\']',
@@ -151,14 +210,14 @@ def find_glb_url_on_mint_page(slug: str) -> str:
     return ""
 
 
-def download_slug_glb(slug: str, subdir: str):
+def download_slug_glb(slug: str, subdir: str, direct_map=None):
     out_dir = os.path.join(CACHE_DIR, subdir)
     os.makedirs(out_dir, exist_ok=True)
     out_glb = os.path.join(out_dir, f"{slug}.glb")
     if os.path.isfile(out_glb) and os.path.getsize(out_glb) > 1024:
         return slug, out_glb
     try:
-        glb_url = find_glb_url_on_mint_page(slug)
+        glb_url = (direct_map or {}).get(slug, "") or find_glb_url_on_mint_page(slug)
         if not glb_url:
             return slug, None
         glb_bytes = fetch_bytes(glb_url, timeout=45)
@@ -167,7 +226,8 @@ def download_slug_glb(slug: str, subdir: str):
         with open(out_glb, "wb") as f:
             f.write(glb_bytes)
         return slug, out_glb
-    except Exception:
+    except Exception as exc:
+        print(f"  [dl-warn] {slug}: {exc}")
         return slug, None
 
 
@@ -188,15 +248,15 @@ def parse_glb(glb_bytes: bytes):
         n = acc["count"]
         t = acc["type"]
         ct = acc["componentType"]
-        if ct == 5126:  # float32
+        if ct == 5126:
             k = 3 if t == "VEC3" else (2 if t == "VEC2" else 4)
             step = stride if stride else k * 4
             return [struct.unpack_from(f"<{k}f", bin_buf, off + i * step) for i in range(n)]
-        if ct == 5125:  # uint32
+        if ct == 5125:
             return list(struct.unpack_from(f"<{n}I", bin_buf, off))
-        if ct == 5123:  # uint16
+        if ct == 5123:
             return list(struct.unpack_from(f"<{n}H", bin_buf, off))
-        if ct == 5121:  # uint8
+        if ct == 5121:
             return list(struct.unpack_from(f"<{n}B", bin_buf, off))
         raise ValueError(f"Unsupported accessor componentType={ct}")
 
@@ -360,11 +420,9 @@ def build_pack_and_atlas(glb_paths: list, mode: str, out_pack: str, out_atlas: s
             dz = max_z - min_z
             target_len = 2.15 if ("moto" in slug or "scooter" in slug or "bike" in slug or "rickshaw" in slug) else 4.35
             scale = target_len / max(dx, dz, 0.01)
-            # Ensure longest horizontal axis is along +Z
             if dx > dz * 1.15:
                 norm_pos = [((p[2] - cz) * scale, (p[1] - min_y) * scale, -(p[0] - cx) * scale) for p in pos]
-                norm_nrm = [(n[2], n[1], -n[0]) for n in nrm]
-                nrm = norm_nrm
+                nrm = [(n[2], n[1], -n[0]) for n in nrm]
             else:
                 norm_pos = [((p[0] - cx) * scale, (p[1] - min_y) * scale, (p[2] - cz) * scale) for p in pos]
             cells = (0.095, 0.165, 0.28)
@@ -431,14 +489,14 @@ def main() -> int:
 
     people_slugs = discover_slugs_from_collections(PEOPLE_COLLECTIONS, args.people, SEED_PEOPLE)
     vehicle_slugs = discover_slugs_from_collections(VEHICLE_COLLECTIONS, args.vehicles, SEED_VEHICLES)
-    prop_slugs = discover_slugs_from_collections(PROP_COLLECTIONS, args.props, [])
+    prop_slugs = discover_slugs_from_collections(PROP_COLLECTIONS, args.props, list(DIRECT_PROPS.keys()))
 
     print(f"Discovered slugs: people={len(people_slugs)}, vehicles={len(vehicle_slugs)}, props={len(prop_slugs)}")
 
-    def batch_download(slugs, subdir):
+    def batch_download(slugs, subdir, direct_map):
         results = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
-            futs = [ex.submit(download_slug_glb, s, subdir) for s in slugs]
+            futs = [ex.submit(download_slug_glb, s, subdir, direct_map) for s in slugs]
             for fut in concurrent.futures.as_completed(futs):
                 slug, path = fut.result()
                 if path:
@@ -446,9 +504,9 @@ def main() -> int:
         results.sort(key=lambda x: x[0])
         return results
 
-    people_glbs = batch_download(people_slugs, "people")
-    vehicle_glbs = batch_download(vehicle_slugs, "vehicles")
-    prop_glbs = batch_download(prop_slugs, "props")
+    people_glbs = batch_download(people_slugs, "people", DIRECT_PEOPLE)
+    vehicle_glbs = batch_download(vehicle_slugs, "vehicles", DIRECT_VEHICLES)
+    prop_glbs = batch_download(prop_slugs, "props", DIRECT_PROPS)
 
     print(f"Downloaded GLBs: people={len(people_glbs)}, vehicles={len(vehicle_glbs)}, props={len(prop_glbs)}")
 
@@ -466,7 +524,7 @@ def main() -> int:
         prop_glbs, "props",
         os.path.join(ASSETS_DIR, "prop_pack.pppack"),
         os.path.join(TEX_DIR, "prop_pack_atlas.png"),
-        cols=6, tile_px=200,
+        cols=6, tile_px=170,
     )
 
     manifest = {
