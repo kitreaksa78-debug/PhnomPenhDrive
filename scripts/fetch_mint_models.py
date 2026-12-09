@@ -334,6 +334,11 @@ def parse_glb(glb_bytes: bytes):
 def decimate_mesh(pos, nrm, uv, ind, cell_size: float, uv_tile=None, classify_fn=None):
     clusters = {}
     vmap = [None] * len(pos)
+    # One shared position per spatial cell, so UV seams cannot split into cracks.
+    welded = {}
+    for x, y, z in pos:
+        w = welded.setdefault((round(x / cell_size), round(y / cell_size), round(z / cell_size)), [0.0, 0.0, 0.0, 0])
+        w[0] += x; w[1] += y; w[2] += z; w[3] += 1
     for i, (x, y, z) in enumerate(pos):
         u, v = uv[i]
         u = u % 1.0 if (u < 0.0 or u > 1.0) else u
@@ -359,7 +364,8 @@ def decimate_mesh(pos, nrm, uv, ind, cell_size: float, uv_tile=None, classify_fn
     for k in keys:
         c = clusters[k]
         cnt = c[8]
-        vx, vy, vz = c[0] / cnt, c[1] / cnt, c[2] / cnt
+        wx, wy, wz, wn = welded[k[:3]]
+        vx, vy, vz = wx / wn, wy / wn, wz / wn
         nx, ny, nz = c[3] / cnt, c[4] / cnt, c[5] / cnt
         nl = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
         u = c[6] / cnt
@@ -387,6 +393,15 @@ def decimate_mesh(pos, nrm, uv, ind, cell_size: float, uv_tile=None, classify_fn
     return verts, tris
 
 
+def decimate_fit(pos, nrm, uv, ind, cell_size, **kw):
+    # The pack uses 16-bit indices: coarsen until it fits instead of dropping the model.
+    while True:
+        verts, tris = decimate_mesh(pos, nrm, uv, ind, cell_size, **kw)
+        if len(verts) < 65000:
+            return verts, tris
+        cell_size *= 1.25
+
+
 def classify_human_vert(x, y, z):
     if y < 0.90 and abs(x) < 0.23:
         w = max(0.0, min(1.0, (0.90 - y) / 0.08))
@@ -412,9 +427,9 @@ def convert_human_glb(glb_bytes: bytes, out_ppmesh: str, out_png: str):
     pos = [(p[0] * scale, (p[1] - min_y) * scale, p[2] * scale) for p in pos]
 
     lods = [
-        decimate_mesh(pos, nrm, uv, ind, 0.026, classify_fn=classify_human_vert),
-        decimate_mesh(pos, nrm, uv, ind, 0.048, classify_fn=classify_human_vert),
-        decimate_mesh(pos, nrm, uv, ind, 0.088, classify_fn=classify_human_vert),
+        decimate_fit(pos, nrm, uv, ind, 0.010, classify_fn=classify_human_vert),
+        decimate_fit(pos, nrm, uv, ind, 0.032, classify_fn=classify_human_vert),
+        decimate_fit(pos, nrm, uv, ind, 0.070, classify_fn=classify_human_vert),
     ]
     out = bytearray(b"PPMESH01") + struct.pack("<I", len(lods))
     for vs, ts in lods:
@@ -466,7 +481,7 @@ def build_pack_and_atlas(glb_paths: list, mode: str, out_pack: str, out_atlas: s
         if mode == "people":
             scale = 1.74 / max(max_y - min_y, 0.01)
             norm_pos = [((p[0] - cx) * scale, (p[1] - min_y) * scale, (p[2] - cz) * scale) for p in pos]
-            cells = (0.014, 0.032, 0.070)
+            cells = (0.009, 0.032, 0.070)
             cfn = classify_human_vert
         elif mode == "vehicles":
             dx = max_x - min_x
@@ -478,7 +493,7 @@ def build_pack_and_atlas(glb_paths: list, mode: str, out_pack: str, out_atlas: s
                 nrm = [(n[2], n[1], -n[0]) for n in nrm]
             else:
                 norm_pos = [((p[0] - cx) * scale, (p[1] - min_y) * scale, (p[2] - cz) * scale) for p in pos]
-            cells = (0.024, 0.065, 0.150)
+            cells = (0.016, 0.065, 0.150)
             cfn = None
         else:
             scale = 5.2 / max(max_y - min_y, 0.01)
@@ -487,9 +502,9 @@ def build_pack_and_atlas(glb_paths: list, mode: str, out_pack: str, out_atlas: s
             cfn = None
 
         lods = [
-            decimate_mesh(norm_pos, nrm, uv, ind, cells[0], uv_tile=uv_tile, classify_fn=cfn),
-            decimate_mesh(norm_pos, nrm, uv, ind, cells[1], uv_tile=uv_tile, classify_fn=cfn),
-            decimate_mesh(norm_pos, nrm, uv, ind, cells[2], uv_tile=uv_tile, classify_fn=cfn),
+            decimate_fit(norm_pos, nrm, uv, ind, cells[0], uv_tile=uv_tile, classify_fn=cfn),
+            decimate_fit(norm_pos, nrm, uv, ind, cells[1], uv_tile=uv_tile, classify_fn=cfn),
+            decimate_fit(norm_pos, nrm, uv, ind, cells[2], uv_tile=uv_tile, classify_fn=cfn),
         ]
         if all(len(vs) > 0 and len(ts) > 0 and len(vs) < 65000 for vs, ts in lods):
             entries.append((slug, lods))
