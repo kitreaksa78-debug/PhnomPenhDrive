@@ -104,6 +104,7 @@ struct AppState {
   bool initFailed = false;
   bool firstFrameLogged = false;
   bool assetsLoaded = false;
+  bool radioActive = false;
   int frameCount = 0;
   std::vector<uint8_t> mapBytes;
 
@@ -134,6 +135,30 @@ bool readAsset(android_app* app, const char* path, std::vector<uint8_t>& out) {
   return read == len;
 }
 
+void setCarRadio(android_app* app, bool active) {
+  if (!app || !app->activity || !app->activity->vm || !app->activity->clazz) return;
+  JNIEnv* env = nullptr;
+  bool attached = false;
+  const jint getEnvRes =
+      app->activity->vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+  if (getEnvRes == JNI_EDETACHED) {
+    if (app->activity->vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
+    attached = true;
+  } else if (getEnvRes != JNI_OK || !env) {
+    return;
+  }
+  jclass cls = env->GetObjectClass(app->activity->clazz);
+  if (cls) {
+    jmethodID mid = env->GetMethodID(cls, "setCarRadio", "(Z)V");
+    if (mid) {
+      env->CallVoidMethod(app->activity->clazz, mid, active ? JNI_TRUE : JNI_FALSE);
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->DeleteLocalRef(cls);
+  }
+  if (attached) app->activity->vm->DetachCurrentThread();
+}
+
 // ----------------------------------------------------------------- egl ----
 
 bool initEgl(android_app* app) {
@@ -152,23 +177,28 @@ bool initEgl(android_app* app) {
   flog("egl %d.%d", major, minor);
 
   const EGLint depthOptions[3] = {24, 16, 0};
+  const int sampleOptions[2] = {4, 0};
   EGLConfig config = nullptr;
-  for (int i = 0; i < 3 && !config; i++) {
-    const EGLint attrs[] = {
-        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
-        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
-        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
-        EGL_DEPTH_SIZE, depthOptions[i],
-        EGL_NONE};
-    EGLint found = 0;
-    if (eglChooseConfig(g.display, attrs, &config, 1, &found) && found > 0) {
-      EGLint depth = 0;
-      eglGetConfigAttrib(g.display, config, EGL_DEPTH_SIZE, &depth);
-      if (depth < depthOptions[i]) config = nullptr;
-    } else {
-      config = nullptr;
+  for (int s = 0; s < 2 && !config; s++) {
+    for (int i = 0; i < 3 && !config; i++) {
+      const EGLint attrs[] = {
+          EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+          EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+          EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
+          EGL_DEPTH_SIZE, depthOptions[i],
+          EGL_SAMPLE_BUFFERS, sampleOptions[s] > 0 ? 1 : 0,
+          EGL_SAMPLES, sampleOptions[s],
+          EGL_NONE};
+      EGLint found = 0;
+      if (eglChooseConfig(g.display, attrs, &config, 1, &found) && found > 0) {
+        EGLint depth = 0;
+        eglGetConfigAttrib(g.display, config, EGL_DEPTH_SIZE, &depth);
+        if (depth < depthOptions[i]) config = nullptr;
+      } else {
+        config = nullptr;
+      }
+      if (config) flog("egl: config depth=%d msaa=%dx ok", depthOptions[i], sampleOptions[s]);
     }
-    flog("egl: config depth=%d -> %s", depthOptions[i], config ? "ok" : "none");
   }
   if (!config) {
     flog("egl: no ES3 window config");
@@ -247,6 +277,10 @@ void firstFrameInit(android_app* app) {
     g.game.onFoot = true;
     g.game.px = g.game.carX - std::cos(g.game.carHeading) * 2.4f;
     g.game.pz = g.game.carZ + std::sin(g.game.carHeading) * 2.4f;
+    g.game.camX = g.game.px - std::sin(g.game.heading) * 2.55f;
+    g.game.camZ = g.game.pz - std::cos(g.game.heading) * 2.55f;
+    g.game.camY = 1.62f;
+    g.game.camFov = 0.80f;
     g.gameReady = true;
     flog("map ready: %zu roads, %zu buildings, spawn %.1f,%.1f heading %.2f",
          g.game.map.roads.size(), g.game.map.buildings.size(), g.game.px,
@@ -427,6 +461,10 @@ void android_main(android_app* app) {
         break;
       case APP_CMD_TERM_WINDOW:
         flog("cmd: TERM_WINDOW");
+        if (g.radioActive) {
+          g.radioActive = false;
+          setCarRadio(a, false);
+        }
         termEgl();
         break;
       case APP_CMD_WINDOW_RESIZED:
@@ -439,6 +477,10 @@ void android_main(android_app* app) {
       case APP_CMD_LOST_FOCUS:
         g.gas = g.brake = false;
         g.steer = 0.0f;
+        if (g.radioActive) {
+          g.radioActive = false;
+          setCarRadio(a, false);
+        }
         break;
       default:
         break;
@@ -480,6 +522,11 @@ void android_main(android_app* app) {
     g.enterExit = false;
     in.brake = g.brake ? 1.0f : 0.0f;
     g.game.update(dt, in);
+    const bool wantRadio = !g.game.onFoot;
+    if (wantRadio != g.radioActive) {
+      g.radioActive = wantRadio;
+      setCarRadio(app, wantRadio);
+    }
 
     g.hud.steer = g.game.steerSmooth;
     g.hud.throttle = in.throttle;

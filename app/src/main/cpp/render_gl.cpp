@@ -60,7 +60,7 @@ float sampleTexShadow(vec4 sc) {
   proj = proj * 0.5 + 0.5;
   if (proj.x < 0.01 || proj.x > 0.99 || proj.y < 0.01 || proj.y > 0.99 || proj.z > 1.0)
     return 1.0;
-  float texel = 1.0 / 1024.0;
+  float texel = 1.0 / 2048.0;
   float sh = 0.0;
   for (int x = -1; x <= 1; x++) {
     for (int y = -1; y <= 1; y++) {
@@ -481,7 +481,7 @@ float sampleShadow(vec4 sc, float NdotL) {
   if (proj.x < 0.01 || proj.x > 0.99 || proj.y < 0.01 || proj.y > 0.99 || proj.z > 1.0)
     return 1.0;
   float bias = max(0.0022 * (1.0 - NdotL), 0.0006);
-  float texel = 1.0 / 1024.0;
+  float texel = 1.0 / 2048.0;
   float sh = 0.0;
   for (int x = -1; x <= 1; x++) {
     for (int y = -1; y <= 1; y++) {
@@ -558,20 +558,25 @@ void main() {
   vec3 sunRad = uDayColor * 2.6;
   vec3 Lo = (kD * albedo / PI + spec) * sunRad * NdotL * shadow;
 
-  // UE5-style hemisphere IBL + horizon glow + automotive clearcoat reflection
+  // GTA V / UE5-style hemisphere IBL + crisp sky/horizon reflection + automotive clearcoat
   vec3 R = reflect(-V, N);
-  vec3 skyCol = mix(vec3(0.30, 0.46, 0.72), vec3(0.05, 0.07, 0.14), uNight);
-  vec3 horCol = mix(vec3(0.76, 0.84, 0.94), vec3(0.10, 0.13, 0.22), uNight);
-  vec3 gndCol = vec3(0.18, 0.17, 0.15) * uDayColor;
-  float horBand = exp(-abs(R.y) * 5.0);
-  vec3 env = mix(gndCol, skyCol, smoothstep(-0.15, 0.65, R.y));
-  env = mix(env, horCol, horBand * 0.65);
-  env += uDayColor * pow(max(dot(R, L), 0.0), 48.0) * (1.0 - rough) * 0.85 * shadow;
-  float clearcoat = (metal > 0.35 && rough < 0.25) ? (0.04 + 0.96 * pow(1.0 - NdotV, 5.0)) : 0.0;
-  vec3 amb = (kD * albedo * mix(gndCol, skyCol, clamp(N.y * 0.5 + 0.5, 0.0, 1.0)) * 0.68
-              + env * (F * (1.0 - rough * 0.72) + vec3(clearcoat * 0.65))) * ao;
+  vec3 skyCol = mix(vec3(0.32, 0.52, 0.82), vec3(0.05, 0.07, 0.14), uNight);
+  vec3 horCol = mix(vec3(0.84, 0.90, 0.98), vec3(0.10, 0.13, 0.22), uNight);
+  vec3 gndCol = vec3(0.16, 0.15, 0.14) * uDayColor;
+  float horBand = exp(-abs(R.y) * 4.5);
+  float cloudRefl = smoothstep(0.10, 0.65, R.y) * (0.5 + 0.5 * sin(R.x * 5.0 + R.z * 3.5));
+  vec3 env = mix(gndCol, skyCol, smoothstep(-0.12, 0.60, R.y));
+  env = mix(env, horCol, clamp(horBand * 0.78 + cloudRefl * 0.22 * (1.0 - uNight), 0.0, 1.0));
+  env += uDayColor * pow(max(dot(R, L), 0.0), 72.0) * (1.0 - rough) * 1.15 * shadow;
+  bool isCarPaint = (metal > 0.35 && rough < 0.25);
+  float clearcoat = isCarPaint ? (0.06 + 0.94 * pow(1.0 - NdotV, 4.0)) : 0.0;
+  float coatSpec = isCarPaint ? (D_GGX(NdotH, 0.07) * 0.14 * NdotL * shadow) : 0.0;
+  float wallContact = (abs(N.y) < 0.45 && vWorld.y > 0.02) ? mix(0.68, 1.0, smoothstep(0.0, 1.8, vWorld.y)) : 1.0;
+  float aoFinal = ao * wallContact;
+  vec3 amb = (kD * albedo * mix(gndCol, skyCol, clamp(N.y * 0.5 + 0.5, 0.0, 1.0)) * 0.72
+              + env * (F * (1.0 - rough * 0.76) + vec3(clearcoat * 0.88))) * aoFinal + uDayColor * coatSpec;
 
-  vec3 col = amb + Lo + albedo * emissive * (0.35 + 0.85 * uNight);
+  vec3 col = amb + Lo * 1.08 + albedo * emissive * (0.35 + 0.85 * uNight);
 
   float dist = length(uCam - vWorld);
   float fog = 1.0 - exp(-pow(dist * uFog, 2.0));
@@ -731,6 +736,10 @@ bool Renderer::loadTexture(const std::vector<uint8_t>& bytes, unsigned int* tex,
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
   const GLint wrap = repeat ? GL_REPEAT : GL_CLAMP_TO_EDGE;
+#ifndef GL_TEXTURE_MAX_ANISOTROPY_EXT
+#define GL_TEXTURE_MAX_ANISOTROPY_EXT 0x84FE
+#endif
+  glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 4.0f);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
   return true;
@@ -842,8 +851,11 @@ bool Renderer::init(const AssetLoader& loader) {
             for (uint32_t i = 0; i < vc; i++) {
               float f[8];
               std::memcpy(f, bytes.data() + off + i * 36, 32);
+              const bool lowTire = (f[1] < 0.34f);
               md.vertices[i] = {f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7],
-                                1.0f, 1.0f, 1.0f, 0.16f, 0.38f, 1.0f, 0.0f};
+                                1.0f, 1.0f, 1.0f,
+                                lowTire ? 0.62f : 0.08f,
+                                lowTire ? 0.08f : 0.42f, 1.0f, 0.0f};
             }
             md.indices.resize(ic);
             for (uint32_t i = 0; i < ic; i++) {
@@ -887,7 +899,7 @@ bool Renderer::init(const AssetLoader& loader) {
   // 1024x1024 Real-Time Directional Sun Shadow Map FBO
   glGenTextures(1, &shadowDepthTex_);
   glBindTexture(GL_TEXTURE_2D, shadowDepthTex_);
-  glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, 1024, 1024, 0,
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, 2048, 2048, 0,
                GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -1819,7 +1831,7 @@ void Renderer::drawGpuMesh(const GpuMesh& m, const M4& model, const M4& vp) {
 void Renderer::renderShadowPass(const Game& game, const M4& lightVP) {
   if (!shadowFbo_ || !envPopulated_) return;
   glBindFramebuffer(GL_FRAMEBUFFER, shadowFbo_);
-  glViewport(0, 0, 1024, 1024);
+  glViewport(0, 0, 2048, 2048);
   glClear(GL_DEPTH_BUFFER_BIT);
   glUseProgram(shadowProg_);
   glEnableVertexAttribArray(0);
@@ -2001,7 +2013,7 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
   };
 
   float playerSpin = game.distanceDriven / 0.39f;
-  glUniform1f(uPbrUsePaint_, vehPackGpu_.empty() ? 1.0f : 2.0f);
+  glUniform1f(uPbrUsePaint_, vehPackGpu_.empty() ? 1.0f : 0.0f);
   glUniform3f(uPbrPaint_, 0.86f, 0.10f, 0.14f);  // Metallic crimson sports car paint
   int pArch = vehLib_.archForModel(game.model);
   if (game.onFoot) {
@@ -2750,7 +2762,7 @@ void Renderer::draw(const Game& game, const HudState& hud, float timeSeconds) {
   const float aspect = this->aspect();
   M4 proj = matPerspective(game.camFov, aspect, 0.4f, 1600.0f);
   const V3 eye = {game.camX, game.camY, game.camZ};
-  const float atY = game.map.roadSurfaceY(game.px, game.pz) + 1.35f;
+  const float atY = game.map.roadSurfaceY(game.px, game.pz) + (game.onFoot ? 1.18f : 1.25f);
   const V3 at = {game.px + std::sin(game.camYaw) * 9.0f, atY,
                  game.pz + std::cos(game.camYaw) * 9.0f};
   M4 view = matLookAt(eye, at, {0, 1, 0});

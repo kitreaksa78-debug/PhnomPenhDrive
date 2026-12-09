@@ -41,14 +41,11 @@ UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chr
 
 PEOPLE_COLLECTIONS = [
     "https://mint.gg/free-3d-models/collection/people/realistic",
-    "https://mint.gg/free-3d-models/category/characters",
     "https://mint.gg/free-3d-models/collection/everyday-people",
-    "https://mint.gg/free-3d-models/collection/base-meshes-and-mannequins",
 ]
 
 VEHICLE_COLLECTIONS = [
     "https://mint.gg/free-3d-models/style/realistic/cars",
-    "https://mint.gg/free-3d-models/collection/vehicles",
 ]
 
 PROP_COLLECTIONS = [
@@ -66,12 +63,12 @@ DIRECT_PEOPLE = {
 }
 
 DIRECT_VEHICLES = {
+    "gold-sports-car": "https://cdn.mint.gg/owned-artifacts/aea794d9f72dc46ad1dbde93db24a3e51704af4e9482fdbe6dbda56c66b9b322",
+    "yellow-sports-car": "https://cdn.mint.gg/owned-artifacts/cf5985381df444d6869d04e90690da4eef504e944f8b3c659254025101774674",
     "realistic-modern-car": "https://cdn.mint.gg/owned-artifacts/a60a5a2cef62fb81063937cdadca51d8dce06bd6f2336c466f22bbfd9282a922",
     "silver-sedan-car": "https://cdn.mint.gg/owned-artifacts/f25096fa940b1ece067017b70fff6d9dff65aa610aabb08c3015b545d4a9c379",
     "green-crossover-suv": "https://cdn.mint.gg/owned-artifacts/c27462ff81dab839bd081929a7254d01d67a88edfe565ad800e6b299a7328d9d",
     "utility-service-truck": "https://cdn.mint.gg/owned-artifacts/8b75dc4e6ebf3e7ace1ef0e9080c6bdcde95acda4de5c10605bcc14c10809d8c",
-    "gold-sports-car": "https://cdn.mint.gg/owned-artifacts/aea794d9f72dc46ad1dbde93db24a3e51704af4e9482fdbe6dbda56c66b9b322",
-    "yellow-sports-car": "https://cdn.mint.gg/owned-artifacts/cf5985381df444d6869d04e90690da4eef504e944f8b3c659254025101774674",
 }
 
 DIRECT_PROPS = {
@@ -110,14 +107,19 @@ BAD_PEOPLE_WORDS = (
     "zombie", "dragon", "animal", "horse", "dog", "cat", "chair", "lying",
     "crouch", "kneel", "baby", "mannequin", "anime-fox", "goblin", "orc",
     "elf", "fairy", "head-", "hand-", "earring", "anatomy", "muscle",
+    "pharaoh", "egypt", "knight", "medieval", "pirate", "warrior", "samurai",
+    "viking", "wizard", "armor", "astronaut", "alien", "clown", "santa",
+    "anime", "cartoon", "chibi", "stylized", "low-poly", "camouflage",
 )
 
 BAD_VEHICLE_WORDS = (
-    "1920s", "1930s", "1940s", "1950s", "tractor", "hearse", "forklift",
+    "1920s", "1930s", "1940s", "1950s", "1960s", "tractor", "hearse", "forklift",
     "excavator", "tank", "plane", "aircraft", "jet", "helicopter", "drone",
     "boat", "ship", "train", "bicycle", "bike", "motorcycle", "motorbike",
     "scooter", "moped", "rickshaw", "cutaway", "engine", "sled", "carriage",
-    "cart", "wheelchair", "skateboard",
+    "cart", "wheelchair", "skateboard", "military", "army", "vintage",
+    "classic", "antique", "retro", "rusty", "wreck", "destroyed", "low-poly",
+    "cartoon", "stylized", "toy", "rc-",
 )
 
 
@@ -271,20 +273,60 @@ def parse_glb(glb_bytes: bytes):
             return list(struct.unpack_from(f"<{n}B", bin_buf, off))
         raise ValueError(f"Unsupported accessor componentType={ct}")
 
-    prim = gltf["meshes"][0]["primitives"][0]
-    attrs = prim["attributes"]
-    pos = read_acc(attrs["POSITION"])
-    nrm = read_acc(attrs["NORMAL"]) if "NORMAL" in attrs else [(0.0, 1.0, 0.0)] * len(pos)
-    uv = read_acc(attrs["TEXCOORD_0"]) if "TEXCOORD_0" in attrs else [(0.0, 0.0)] * len(pos)
-    ind = read_acc(prim["indices"]) if "indices" in prim else list(range(len(pos)))
+    pos, nrm, uv, ind = [], [], [], []
+    for mesh in gltf.get("meshes", []):
+        for prim in mesh.get("primitives", []):
+            attrs = prim.get("attributes", {})
+            if "POSITION" not in attrs:
+                continue
+            p = read_acc(attrs["POSITION"])
+            n = read_acc(attrs["NORMAL"]) if "NORMAL" in attrs else [(0.0, 1.0, 0.0)] * len(p)
+            t = read_acc(attrs["TEXCOORD_0"]) if "TEXCOORD_0" in attrs else [(0.0, 0.0)] * len(p)
+            idx_list = read_acc(prim["indices"]) if "indices" in prim else list(range(len(p)))
+            base = len(pos)
+            pos.extend(p)
+            nrm.extend(n)
+            uv.extend(t)
+            ind.extend(i + base for i in idx_list)
 
     diffuse_bytes = None
-    if gltf.get("images"):
-        img0 = gltf["images"][0]
+    img_idx = 0
+    for mat in gltf.get("materials", []):
+        bct = mat.get("pbrMetallicRoughness", {}).get("baseColorTexture", {})
+        if "index" in bct:
+            tex_idx = bct["index"]
+            if tex_idx < len(gltf.get("textures", [])):
+                src_idx = gltf["textures"][tex_idx].get("source")
+                if src_idx is not None:
+                    img_idx = src_idx
+                    break
+    if gltf.get("images") and img_idx < len(gltf["images"]):
+        img0 = gltf["images"][img_idx]
         if "bufferView" in img0:
             bv = gltf["bufferViews"][img0["bufferView"]]
             off = bv.get("byteOffset", 0)
             diffuse_bytes = bin_buf[off : off + bv["byteLength"]]
+
+    if diffuse_bytes is None and Image is not None:
+        # Synthesize a clean baseColorFactor texture for untextured multi-material GLBs
+        mats = gltf.get("materials", [])
+        rgba = (225, 228, 232, 255)
+        for mat in mats:
+            bcf = mat.get("pbrMetallicRoughness", {}).get("baseColorFactor")
+            if bcf and len(bcf) >= 3:
+                lum = 0.299 * bcf[0] + 0.587 * bcf[1] + 0.114 * bcf[2]
+                if lum > 0.15:
+                    rgba = (
+                        max(0, min(255, int(bcf[0] * 255))),
+                        max(0, min(255, int(bcf[1] * 255))),
+                        max(0, min(255, int(bcf[2] * 255))),
+                        255,
+                    )
+                    break
+        im = Image.new("RGBA", (64, 64), rgba)
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        diffuse_bytes = buf.getvalue()
 
     return pos, nrm, uv, ind, diffuse_bytes
 
@@ -300,8 +342,8 @@ def decimate_mesh(pos, nrm, uv, ind, cell_size: float, uv_tile=None, classify_fn
             round(x / cell_size),
             round(y / cell_size),
             round(z / cell_size),
-            round(u * 5),
-            round(v * 5),
+            round(u * 12),
+            round(v * 12),
         )
         if key not in clusters:
             clusters[key] = [0.0] * 8 + [0]
@@ -386,12 +428,12 @@ def convert_human_glb(glb_bytes: bytes, out_ppmesh: str, out_png: str):
         f.write(out)
 
 
-def build_pack_and_atlas(glb_paths: list, mode: str, out_pack: str, out_atlas: str, cols: int = 10, tile_px: int = 200):
+def build_pack_and_atlas(glb_paths: list, mode: str, out_pack: str, out_atlas: str, cols: int = 4, tile_px: int = 1024):
     if not glb_paths:
         return 0
     rows = max(1, math.ceil(len(glb_paths) / cols))
-    atlas_w = 2048 if cols >= 8 else 1024
-    atlas_h = 2048 if rows >= 6 else 1024
+    atlas_w = 4096 if mode in ("people", "vehicles") else 1024
+    atlas_h = 4096 if mode in ("people", "vehicles") else 1024
     tile_px = min(atlas_w // cols, atlas_h // rows)
     atlas = Image.new("RGBA", (atlas_w, atlas_h), (180, 180, 180, 255)) if Image is not None else None
 
@@ -424,7 +466,7 @@ def build_pack_and_atlas(glb_paths: list, mode: str, out_pack: str, out_atlas: s
         if mode == "people":
             scale = 1.74 / max(max_y - min_y, 0.01)
             norm_pos = [((p[0] - cx) * scale, (p[1] - min_y) * scale, (p[2] - cz) * scale) for p in pos]
-            cells = (0.028, 0.052, 0.095)
+            cells = (0.014, 0.032, 0.070)
             cfn = classify_human_vert
         elif mode == "vehicles":
             dx = max_x - min_x
@@ -436,7 +478,7 @@ def build_pack_and_atlas(glb_paths: list, mode: str, out_pack: str, out_atlas: s
                 nrm = [(n[2], n[1], -n[0]) for n in nrm]
             else:
                 norm_pos = [((p[0] - cx) * scale, (p[1] - min_y) * scale, (p[2] - cz) * scale) for p in pos]
-            cells = (0.052, 0.105, 0.20)
+            cells = (0.024, 0.065, 0.150)
             cfn = None
         else:
             scale = 5.2 / max(max_y - min_y, 0.01)
@@ -480,9 +522,9 @@ def build_pack_and_atlas(glb_paths: list, mode: str, out_pack: str, out_atlas: s
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--local-human", help="Convert a local .glb human file directly")
-    ap.add_argument("--people", type=int, default=100, help="Target character models")
-    ap.add_argument("--vehicles", type=int, default=100, help="Target vehicle models")
-    ap.add_argument("--props", type=int, default=30, help="Target tree/building models")
+    ap.add_argument("--people", type=int, default=16, help="Target character models")
+    ap.add_argument("--vehicles", type=int, default=16, help="Target vehicle models")
+    ap.add_argument("--props", type=int, default=16, help="Target tree/building models")
     args = ap.parse_args()
 
     if args.local_human:
@@ -512,7 +554,8 @@ def main() -> int:
                 slug, path = fut.result()
                 if path:
                     results.append((slug, path))
-        results.sort(key=lambda x: x[0])
+        order = {s: i for i, s in enumerate(slugs)}
+        results.sort(key=lambda x: order.get(x[0], 9999))
         return results
 
     people_glbs = batch_download(people_slugs, "people", DIRECT_PEOPLE)

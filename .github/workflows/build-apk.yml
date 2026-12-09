@@ -22,7 +22,7 @@ jobs:
         run: |
           python3 -m pip install --quiet pillow || true
           python3 scripts/fetch_real_textures.py || true
-          python3 scripts/fetch_mint_models.py --people 100 --vehicles 100 --props 30 || true
+          python3 scripts/fetch_mint_models.py --people 16 --vehicles 16 --props 16 || true
           ls -lh app/src/main/assets/ app/src/main/assets/tex/
       - name: Build APK
         env:

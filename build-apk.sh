@@ -40,6 +40,7 @@ echo "[1/7] staging assets"
 cp app/src/main/assets/map.ppmap "$STAGE/"
 cp app/src/main/assets/*.ppmesh "$STAGE/" 2>/dev/null || true
 cp app/src/main/assets/*.pppack "$STAGE/" 2>/dev/null || true
+cp app/src/main/assets/*.m4a "$STAGE/" 2>/dev/null || true
 cp app/src/main/assets/mint_manifest.json "$STAGE/" 2>/dev/null || true
 cp app/src/main/assets/tex/facade_atlas.pptex "$STAGE/tex/"
 cp app/src/main/assets/tex/car_atlas.pptex "$STAGE/tex/"
@@ -92,6 +93,7 @@ echo "[6/7] aapt2 link"
 "$BT/aapt2" link -o "$BUILD/base.apk" -I "$AJ" \
   --manifest app/src/main/AndroidManifest.xml \
   -A "$STAGE" \
+  -0 .m4a \
   --min-sdk-version "$API" --target-sdk-version 34 \
   --version-code 1 --version-name 1.0
 (cd "$BUILD" && zip -q base.apk classes.dex lib/arm64-v8a/lib$LIB.so lib/armeabi-v7a/lib$LIB.so)

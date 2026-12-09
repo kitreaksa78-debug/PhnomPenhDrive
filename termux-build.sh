@@ -40,6 +40,7 @@ mkdir -p build/lib/arm64-v8a build/java build/dex build/assets/tex
 cp app/src/main/assets/map.ppmap build/assets/
 cp app/src/main/assets/*.ppmesh build/assets/ 2>/dev/null || true
 cp app/src/main/assets/*.pppack build/assets/ 2>/dev/null || true
+cp app/src/main/assets/*.m4a build/assets/ 2>/dev/null || true
 cp app/src/main/assets/mint_manifest.json build/assets/ 2>/dev/null || true
 cp app/src/main/assets/tex/*.pptex build/assets/tex/
 cp app/src/main/assets/tex/*.png build/assets/tex/ 2>/dev/null || true
@@ -69,6 +70,7 @@ echo "[5/5] Packaging & signing APK..."
 aapt2 link -o build/base.apk -I "$AJ" \
   --manifest app/src/main/AndroidManifest.xml \
   -A build/assets \
+  -0 .m4a \
   --min-sdk-version 24 --target-sdk-version 34 \
   --version-code 2 --version-name 1.1
 

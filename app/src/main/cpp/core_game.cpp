@@ -517,8 +517,11 @@ void Game::update(float dt, const InputState& rawIn) {
   steerSmooth = approach(steerSmooth, clampf(in.steer, -1.0f, 1.0f), dt * 7.0f);
 
   if (onFoot) {
-    heading += steerSmooth * 2.6f * dt;
+    heading -= steerSmooth * 2.6f * dt;
     float moveAxis = std::fabs(in.moveY) > 0.05f ? in.moveY : in.throttle;
+    if (std::fabs(in.moveY) <= 0.05f && in.throttle <= 0.05f && std::fabs(in.steer) > 0.18f) {
+      moveAxis = std::min(0.85f, std::fabs(in.steer) * 0.85f);
+    }
     bool sprinting = (in.throttle > 0.5f && std::fabs(in.moveY) > 0.05f) ||
                      (in.throttle > 0.85f);
     swimming = map.inWater(px, pz);
@@ -573,22 +576,22 @@ void Game::update(float dt, const InputState& rawIn) {
     a.bank = (a.omega >= 0.0f) ? -0.18f : 0.18f;
   }
 
-    // 3rd-person GTA on-foot camera
-    const float back = 4.9f;
-    const float height = 2.25f + py * 0.6f;
+    // Close 3rd-person GTA V on-foot camera
+    const float back = 2.55f;
+    const float height = 1.62f + py * 0.6f;
     const float wantX = px - fwdX * back;
     const float wantZ = pz - fwdZ * back;
-    const float k = clampf(dt * 6.0f, 0.0f, 1.0f);
+    const float k = clampf(dt * 7.5f, 0.0f, 1.0f);
     camX = lerpf(camX, wantX, k);
     camZ = lerpf(camZ, wantZ, k);
-    camY = lerpf(camY, height, clampf(dt * 5.0f, 0.0f, 1.0f));
+    camY = lerpf(camY, height, clampf(dt * 6.0f, 0.0f, 1.0f));
     for (int i = 0; i < 8 && cameraBlocked(camX, camZ); i++) {
       camX = lerpf(camX, px, 0.34f);
       camZ = lerpf(camZ, pz, 0.34f);
-      camY = lerpf(camY, height + 1.8f, 0.30f);
+      camY = lerpf(camY, height + 1.4f, 0.30f);
     }
-    camYaw += angleDelta(camYaw, heading) * clampf(dt * 6.5f, 0.0f, 1.0f);
-    camFov = lerpf(camFov, 0.96f, clampf(dt * 3.0f, 0.0f, 1.0f));
+    camYaw += angleDelta(camYaw, heading) * clampf(dt * 7.5f, 0.0f, 1.0f);
+    camFov = lerpf(camFov, 0.80f, clampf(dt * 4.0f, 0.0f, 1.0f));
     return;
   }
 
@@ -621,7 +624,7 @@ void Game::update(float dt, const InputState& rawIn) {
   float turnRate = 2.45f * clampf(sp / 3.5f, 0.0f, 1.0f) / (1.0f + sp * 0.032f);
   if (in.handbrake && sp > 6.0f) turnRate *= 1.38f;
   if (speed < 0.0f) turnRate = -turnRate;
-  heading += steerSmooth * turnRate * dt;
+  heading -= steerSmooth * turnRate * dt;
 
   const float fwdX = std::sin(heading), fwdZ = std::cos(heading);
   px += fwdX * speed * dt;
@@ -665,34 +668,35 @@ void Game::update(float dt, const InputState& rawIn) {
     speed = 0.0f;
   }
 
-  // Chase camera: close and low, like a third-person driving game.
+  // Close GTA V chase camera for cars & motorbikes.
   const float surfY = map.roadSurfaceY(px, pz);
-  const float back = 8.2f + sp * 0.07f;
-  const float height = surfY + 3.55f + sp * 0.022f;
+  const bool twoWheel = (model == VEH_MOTO || model == VEH_TUKTUK);
+  const float back = twoWheel ? (4.1f + sp * 0.04f) : (5.8f + sp * 0.05f);
+  const float height = surfY + (twoWheel ? 2.15f : 2.55f) + sp * 0.018f;
   const float wantX = px - fwdX * back;
   const float wantZ = pz - fwdZ * back;
-  const float k = clampf(dt * (4.0f + sp * 0.12f), 0.0f, 1.0f);
+  const float k = clampf(dt * (5.0f + sp * 0.12f), 0.0f, 1.0f);
   camX = lerpf(camX, wantX, k);
   camZ = lerpf(camZ, wantZ, k);
-  camY = lerpf(camY, height, clampf(dt * 3.0f, 0.0f, 1.0f));
+  camY = lerpf(camY, height, clampf(dt * 3.5f, 0.0f, 1.0f));
 
   // Do not let the camera sit inside a wall: pull it towards the car and lift it.
   for (int i = 0; i < 12 && cameraBlocked(camX, camZ); i++) {
     camX = lerpf(camX, px, 0.34f);
     camZ = lerpf(camZ, pz, 0.34f);
-    camY = lerpf(camY, height + 2.6f, 0.30f);
+    camY = lerpf(camY, height + 2.2f, 0.30f);
   }
-  camYaw += angleDelta(camYaw, heading) * clampf(dt * 4.5f, 0.0f, 1.0f);
-  camFov = lerpf(camFov, 0.95f + clampf(sp / maxSpeed, 0.0f, 1.0f) * 0.20f,
-                 clampf(dt * 2.0f, 0.0f, 1.0f));
+  camYaw += angleDelta(camYaw, heading) * clampf(dt * 5.2f, 0.0f, 1.0f);
+  camFov = lerpf(camFov, 0.86f + clampf(sp / maxSpeed, 0.0f, 1.0f) * 0.18f,
+                 clampf(dt * 2.5f, 0.0f, 1.0f));
 
   if (!std::isfinite(camX) || !std::isfinite(camY) || !std::isfinite(camZ) ||
       !std::isfinite(camYaw) || !std::isfinite(camFov)) {
     camYaw = heading;
-    camX = px - std::sin(heading) * 8.2f;
-    camZ = pz - std::cos(heading) * 8.2f;
-    camY = surfY + 3.55f;
-    camFov = 0.95f;
+    camX = px - std::sin(heading) * 5.8f;
+    camZ = pz - std::cos(heading) * 5.8f;
+    camY = surfY + 2.55f;
+    camFov = 0.86f;
   }
 }
 
