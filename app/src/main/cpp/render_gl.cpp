@@ -1902,6 +1902,7 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
     if (humanTex_ && charRig_.hasRealMesh()) {
       glActiveTexture(GL_TEXTURE3);
       glBindTexture(GL_TEXTURE_2D, humanTex_);
+      glUniform1i(uPbrAlbedoTex_, 3);
       glUniform1f(uPbrAlbedoMode_, 3.0f);
     }
     glUniformMatrix4fv(uPbrMvp_, 1, GL_FALSE, vp.m);
