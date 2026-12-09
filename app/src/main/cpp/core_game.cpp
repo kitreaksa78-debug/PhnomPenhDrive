@@ -70,7 +70,7 @@ bool Game::init(const uint8_t* mapBytes, size_t size) {
   planes.push_back({0, 140.0f, 0, 0, -0.16f, 820.0f, 0.2f,  0.048f, 0.0f, 0.0f});
   planes.push_back({0, 185.0f, 0, 0,  0.14f, 1150.0f, 2.3f, -0.036f, 250.0f, -180.0f});
   planes.push_back({0, 230.0f, 0, 0, -0.12f, 1480.0f, 4.4f,  0.030f, -300.0f, 240.0f});
-  spawnPeds(320);
+  spawnPeds(420);
   return true;
 }
 
@@ -578,30 +578,34 @@ void Game::update(float dt, const InputState& rawIn) {
     return;
   }
 
-  const float maxSpeed = 42.0f;      // ~150 km/h
-  const float maxReverse = 9.0f;
-  const float accel = 10.5f;
+  const float maxSpeed = 46.0f;      // ~165 km/h GTA V feel
+  const float maxReverse = 11.0f;
+  const float accel = 13.8f;
 
   if (in.throttle > 0.0f) {
-    speed += accel * in.throttle * (1.0f - clampf(speed / maxSpeed, 0.0f, 1.0f)) * dt;
+    speed += accel * in.throttle * (1.0f - 0.85f * clampf(speed / maxSpeed, 0.0f, 1.0f)) * dt;
   }
   if (in.brake > 0.0f) {
     if (speed > 0.4f) {
-      speed -= 16.0f * in.brake * dt;
+      speed -= 24.0f * in.brake * dt;
     } else {
-      speed -= 5.0f * in.brake * dt;   // roll backwards
+      speed -= 7.5f * in.brake * dt;   // crisp reverse
       if (speed < -maxReverse) speed = -maxReverse;
     }
   }
+  if (in.handbrake && std::fabs(speed) > 1.0f) {
+    speed *= std::max(0.0f, 1.0f - 1.6f * dt);
+  }
   if (in.throttle <= 0.0f && in.brake <= 0.0f) {
-    const float drag = 3.2f * dt + 0.012f * std::fabs(speed) * dt;
+    const float drag = 2.8f * dt + 0.010f * std::fabs(speed) * dt;
     if (speed > 0.0f) speed = std::max(0.0f, speed - drag);
     else if (speed < 0.0f) speed = std::min(0.0f, speed + drag);
   }
   speed = clampf(speed, -maxReverse, maxSpeed);
 
   const float sp = std::fabs(speed);
-  float turnRate = 1.75f * clampf(sp / 7.0f, 0.0f, 1.0f) / (1.0f + sp * 0.05f);
+  float turnRate = 2.45f * clampf(sp / 3.5f, 0.0f, 1.0f) / (1.0f + sp * 0.032f);
+  if (in.handbrake && sp > 6.0f) turnRate *= 1.38f;
   if (speed < 0.0f) turnRate = -turnRate;
   heading += steerSmooth * turnRate * dt;
 

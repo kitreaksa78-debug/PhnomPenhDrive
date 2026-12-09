@@ -66,6 +66,19 @@ struct HumanVariant {
 // Returns one of 100 distinct deterministic human presets (variantId wrapped to 0..99).
 HumanVariant getHumanVariant(int variantId);
 
+struct RealHumanVert {
+  float x, y, z;
+  float nx, ny, nz;
+  float u, v;
+  uint8_t bone;
+  uint8_t weight;
+};
+
+struct RealHumanLod {
+  std::vector<RealHumanVert> verts;
+  std::vector<uint16_t> indices;
+};
+
 struct CharacterRig {
   static constexpr int kHairStyles = 10;
   static constexpr int kTopStyles = 5;
@@ -76,8 +89,11 @@ struct CharacterRig {
   std::array<LODGroup, kHairStyles> hairMeshes;
   std::array<LODGroup, kTopStyles> topExtraMeshes;
   LODGroup glassesMesh;
+  std::vector<RealHumanLod> realLods_;
 
   void build();
+  bool loadRealMesh(const uint8_t* data, size_t size);
+  bool hasRealMesh() const { return !realLods_.empty(); }
 
   // Evaluates world-space bone matrices for a given animation state and phase [0..2pi].
   void evaluatePose(CharAnimState state, float phase, const M4& rootTransform,

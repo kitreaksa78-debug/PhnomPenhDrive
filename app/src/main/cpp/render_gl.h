@@ -82,7 +82,7 @@ class Renderer {
   unsigned int pbrProg_ = 0, shadowProg_ = 0;
   unsigned int shadowFbo_ = 0, shadowDepthTex_ = 0;
   unsigned int facadeTex_ = 0, carTex_ = 0, treeTex_ = 0, actorTex_ = 0;
-  unsigned int asphaltTex_ = 0, asphaltNormTex_ = 0, grassTex_ = 0, foliageTex_ = 0, monumentTex_ = 0, glassFacadeTex_ = 0;
+  unsigned int asphaltTex_ = 0, asphaltNormTex_ = 0, grassTex_ = 0, foliageTex_ = 0, monumentTex_ = 0, glassFacadeTex_ = 0, humanTex_ = 0;
   unsigned int pbrNormTex_ = 0, pbrSurfTex_ = 0;
   unsigned int roadVbo_ = 0, waterVbo_ = 0, groundVbo_ = 0, fullVbo_ = 0;
   unsigned int hudVbo_ = 0, minimapVbo_ = 0, shadowVbo_ = 0;

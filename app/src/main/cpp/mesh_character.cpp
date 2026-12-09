@@ -1,9 +1,11 @@
 #include "mesh_character.h"
+#include <cstring>
 
 #include <algorithm>
 #include <cmath>
 
 namespace pp {
+inline V3 lerpf3(V3 a, V3 b, float t) { return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t}; }
 namespace {
 
 M4 rotXYZ(V3 e) {
@@ -455,10 +457,176 @@ void CharacterRig::evaluatePose(CharAnimState state, float phase, const M4& root
   }
 }
 
+
+bool CharacterRig::loadRealMesh(const uint8_t* data, size_t size) {
+  realLods_.clear();
+  if (!data || size < 12 || std::memcmp(data, "PPMESH01", 8) != 0) return false;
+  size_t off = 8;
+  uint32_t lodCount = 0;
+  std::memcpy(&lodCount, data + off, 4);
+  off += 4;
+  if (lodCount == 0 || lodCount > 4) return false;
+  realLods_.resize(lodCount);
+  for (uint32_t l = 0; l < lodCount; l++) {
+    if (off + 8 > size) { realLods_.clear(); return false; }
+    uint32_t vc = 0, ic = 0;
+    std::memcpy(&vc, data + off, 4);
+    std::memcpy(&ic, data + off + 4, 4);
+    off += 8;
+    const size_t vbytes = static_cast<size_t>(vc) * 36;
+    const size_t ibytes = static_cast<size_t>(ic) * 2;
+    if (off + vbytes + ibytes > size) { realLods_.clear(); return false; }
+    realLods_[l].verts.resize(vc);
+    for (uint32_t i = 0; i < vc; i++) {
+      RealHumanVert& rv = realLods_[l].verts[i];
+      std::memcpy(&rv.x, data + off + i * 36, 32);
+      rv.bone = data[off + i * 36 + 32];
+      rv.weight = data[off + i * 36 + 33];
+    }
+    off += vbytes;
+    realLods_[l].indices.resize(ic);
+    std::memcpy(realLods_[l].indices.data(), data + off, ibytes);
+    off += ibytes;
+  }
+  return true;
+}
+
 void CharacterRig::emitPosedMesh(MeshData& out, int lod, CharAnimState state, float phase,
                                  const M4& rootTransform, int variantId) const {
+  const HumanVariant hv = getHumanVariant(variantId);
+  if (!realLods_.empty()) {
+    const int rl = std::min(std::max(lod, 0), static_cast<int>(realLods_.size()) - 1);
+    const RealHumanLod& src = realLods_[rl];
+    const float sw = std::sin(phase);
+
+    const V3 lSh = { 0.175f, 1.40f, -0.02f};
+    const V3 rSh = {-0.175f, 1.40f, -0.02f};
+    const V3 lHp = { 0.095f, 0.88f,  0.00f};
+    const V3 rHp = {-0.095f, 0.88f,  0.00f};
+
+    float lArmX = 0.0f, rArmX = 0.0f;
+    float lArmZ = -0.86f, rArmZ = 0.86f;
+    float lLegX = 0.0f, rLegX = 0.0f;
+    float bobY = 0.0f;
+    float torsoLeanX = 0.0f;
+
+    if (state == ANIM_IDLE) {
+      lArmZ = -0.88f + std::sin(phase * 0.5f) * 0.02f;
+      rArmZ =  0.88f - std::sin(phase * 0.5f) * 0.02f;
+    } else if (state == ANIM_WALK) {
+      lArmX =  sw * 0.42f;
+      rArmX = -sw * 0.42f;
+      lLegX = -sw * 0.45f;
+      rLegX =  sw * 0.45f;
+      bobY = std::fabs(sw) * 0.03f;
+      torsoLeanX = 0.04f;
+    } else if (state == ANIM_RUN) {
+      lArmX =  sw * 0.78f;
+      rArmX = -sw * 0.78f;
+      lArmZ = -0.78f; rArmZ = 0.78f;
+      lLegX = -sw * 0.75f;
+      rLegX =  sw * 0.75f;
+      bobY = std::fabs(sw) * 0.06f;
+      torsoLeanX = 0.14f;
+    } else if (state == ANIM_JUMP) {
+      lArmX = -0.55f; rArmX = -0.55f;
+      lArmZ = -0.35f; rArmZ =  0.35f;
+      lLegX = -0.45f; rLegX =  0.25f;
+    } else if (state == ANIM_DRIVE) {
+      lArmX = -0.82f; rArmX = -0.82f;
+      lArmZ = -0.68f; rArmZ =  0.68f;
+      lLegX = -1.05f; rLegX = -1.05f;
+      bobY = -0.24f;
+      torsoLeanX = 0.08f;
+    } else if (state == ANIM_SWIM) {
+      lArmX = -1.20f + sw * 0.65f;
+      rArmX = -1.20f - sw * 0.65f;
+      lLegX =  sw * 0.35f; rLegX = -sw * 0.35f;
+      torsoLeanX = 1.25f;
+      bobY = 0.55f;
+    }
+
+    auto rotVec = [](V3 v, float ax, float az) -> V3 {
+      const float cz = std::cos(az), sz = std::sin(az);
+      float x1 = v.x * cz - v.y * sz;
+      float y1 = v.x * sz + v.y * cz;
+      float z1 = v.z;
+      const float cx = std::cos(ax), sx = std::sin(ax);
+      float y2 = y1 * cx - z1 * sx;
+      float z2 = y1 * sx + z1 * cx;
+      return {x1, y2, z2};
+    };
+
+    const M4 scaleRoot = matMul(rootTransform,
+        matMul(matTranslate(v3(0.0f, bobY, 0.0f)),
+               matScale(v3(hv.widthScale, hv.heightScale, hv.widthScale))));
+
+    const int vid = ((variantId % 100) + 100) % 100;
+    V3 shirtTint = {1.0f, 1.0f, 1.0f};
+    V3 pantsTint = {1.0f, 1.0f, 1.0f};
+    if (vid != 0) {
+      shirtTint = {0.75f + hv.shirtColor.x * 0.95f,
+                   0.75f + hv.shirtColor.y * 0.95f,
+                   0.75f + hv.shirtColor.z * 0.95f};
+      pantsTint = {0.55f + hv.pantsColor.x * 0.70f,
+                   0.55f + hv.pantsColor.y * 0.70f,
+                   0.55f + hv.pantsColor.z * 0.70f};
+    }
+
+    const uint32_t base = static_cast<uint32_t>(out.vertices.size());
+    out.vertices.reserve(base + src.verts.size());
+    for (const RealHumanVert& rv : src.verts) {
+      V3 p = {rv.x, rv.y, rv.z};
+      V3 n = {rv.nx, rv.ny, rv.nz};
+      const float w = static_cast<float>(rv.weight) / 255.0f;
+      if (rv.bone == 1) {
+        V3 rp = lSh + rotVec(p - lSh, lArmX, lArmZ);
+        V3 rn = rotVec(n, lArmX, lArmZ);
+        p = lerpf3(p, rp, w); n = normalize(lerpf3(n, rn, w));
+      } else if (rv.bone == 2) {
+        V3 rp = rSh + rotVec(p - rSh, rArmX, rArmZ);
+        V3 rn = rotVec(n, rArmX, rArmZ);
+        p = lerpf3(p, rp, w); n = normalize(lerpf3(n, rn, w));
+      } else if (rv.bone == 3) {
+        V3 rp = lHp + rotVec(p - lHp, lLegX, 0.0f);
+        V3 rn = rotVec(n, lLegX, 0.0f);
+        p = lerpf3(p, rp, w); n = normalize(lerpf3(n, rn, w));
+      } else if (rv.bone == 4) {
+        V3 rp = rHp + rotVec(p - rHp, rLegX, 0.0f);
+        V3 rn = rotVec(n, rLegX, 0.0f);
+        p = lerpf3(p, rp, w); n = normalize(lerpf3(n, rn, w));
+      }
+      if (torsoLeanX != 0.0f) {
+        const float cx = std::cos(torsoLeanX), sx = std::sin(torsoLeanX);
+        float py = p.y - 0.88f, pz = p.z;
+        p.y = 0.88f + py * cx - pz * sx;
+        p.z = py * sx + pz * cx;
+        float ny = n.y, nz = n.z;
+        n.y = ny * cx - nz * sx;
+        n.z = ny * sx + nz * cx;
+      }
+
+      V3 tint = {1.0f, 1.0f, 1.0f};
+      if (vid != 0) {
+        if (rv.y > 0.92f && rv.y < 1.44f && rv.bone == 0) tint = shirtTint;
+        else if (rv.y <= 0.92f && rv.y > 0.12f) tint = pantsTint;
+      }
+
+      const V3 wp = matTransformPoint(scaleRoot, p);
+      const V3 wn = matTransformDir(scaleRoot, n);
+      VertexPBR vp = {wp.x, wp.y, wp.z, wn.x, wn.y, wn.z, rv.u, rv.v,
+                      tint.x, tint.y, tint.z, 0.68f, 0.02f, 1.0f, 0.0f};
+      out.vertices.push_back(vp);
+    }
+    out.indices.reserve(out.indices.size() + src.indices.size());
+    for (uint16_t idx : src.indices) {
+      out.indices.push_back(base + idx);
+    }
+    return;
+  }
+
   int l = std::max(0, std::min(lod, static_cast<int>(LOD_COUNT) - 1));
-  const HumanVariant v = getHumanVariant(variantId);
+  const HumanVariant& v = hv;
 
   std::array<M4, BONE_COUNT> worldMats;
   evaluatePose(state, phase, rootTransform, worldMats, v.heightScale, v.widthScale);

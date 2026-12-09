@@ -529,6 +529,8 @@ void main() {
     vec2 triUV = (abs(N.y) > 0.7) ? vWorld.xz * 0.28 : vec2(vWorld.x + vWorld.z, vWorld.y) * 0.28;
     vec3 st = texture(uAlbedoTex, triUV).rgb;
     albedo = mix(albedo, st * 1.15, 0.65);
+  } else if (uAlbedoMode > 2.5) {
+    albedo = texture(uAlbedoTex, vUV).rgb * vColor;
   } else if (uAlbedoMode > 1.5 && vColor.g > vColor.r * 1.15 && vWorld.y > 2.2) {
     vec4 fol = texture(uAlbedoTex, vWorld.xz * 0.45 + vWorld.y * 0.35);
     if (fol.a < 0.32) discard;
@@ -800,6 +802,8 @@ bool Renderer::init(const AssetLoader& loader) {
   if (loader("tex/foliage_albedo.png", bytes)) loadTexture(bytes, &foliageTex_, true);
   if (loader("tex/monument_stone_albedo.png", bytes)) loadTexture(bytes, &monumentTex_, true);
   if (loader("tex/glass_facade_albedo.png", bytes)) loadTexture(bytes, &glassFacadeTex_, true);
+  if (loader("tex/human_diffuse.png", bytes)) loadTexture(bytes, &humanTex_, true);
+  if (loader("human_real.ppmesh", bytes)) charRig_.loadRealMesh(bytes.data(), bytes.size());
 
   glGenBuffers(1, &groundVbo_);
   glGenBuffers(1, &fullVbo_);
@@ -915,6 +919,7 @@ void Renderer::shutdown() {
   if (foliageTex_) glDeleteTextures(1, &foliageTex_);
   if (monumentTex_) glDeleteTextures(1, &monumentTex_);
   if (glassFacadeTex_) glDeleteTextures(1, &glassFacadeTex_);
+  if (humanTex_) glDeleteTextures(1, &humanTex_);
   if (pbrNormTex_) glDeleteTextures(1, &pbrNormTex_);
   if (pbrSurfTex_) glDeleteTextures(1, &pbrSurfTex_);
   if (shadowDepthTex_) glDeleteTextures(1, &shadowDepthTex_);
@@ -1894,6 +1899,11 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
     charRig_.emitPosedMesh(charBatch_, lod, st, p.phase, pRoot, p.variant);
   }
   if (!charBatch_.empty()) {
+    if (humanTex_ && charRig_.hasRealMesh()) {
+      glActiveTexture(GL_TEXTURE3);
+      glBindTexture(GL_TEXTURE_2D, humanTex_);
+      glUniform1f(uPbrAlbedoMode_, 3.0f);
+    }
     glUniformMatrix4fv(uPbrMvp_, 1, GL_FALSE, vp.m);
     glUniformMatrix4fv(uPbrModel_, 1, GL_FALSE, ident.m);
     glBindBuffer(GL_ARRAY_BUFFER, charVbo_);
@@ -1917,6 +1927,7 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
     glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(44));
     glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(charBatch_.indices.size()),
                    GL_UNSIGNED_INT, nullptr);
+    glUniform1f(uPbrAlbedoMode_, 0.0f);
   }
   glDisableVertexAttribArray(4);
   glDisableVertexAttribArray(3);
