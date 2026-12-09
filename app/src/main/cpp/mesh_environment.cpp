@@ -288,13 +288,54 @@ void EnvironmentMeshLibrary::populateFromMap(const MapData& map,
     return static_cast<float>(rng & 0xFFFFu) / 65535.0f;
   };
 
+  struct EnvRoadSeg { float ax, az, bx, bz, half; };
+  std::vector<EnvRoadSeg> envSegs;
+  envSegs.reserve(map.roadPts.size());
+  constexpr float kEnvCell = 40.0f;
+  constexpr int kEnvGridW = 220;
+  constexpr int kEnvHalf = kEnvGridW / 2;
+  std::vector<std::vector<uint32_t>> envGrid(kEnvGridW * kEnvGridW);
+  for (size_t ri = 0; ri < map.roads.size(); ri++) {
+    const Road& rd = map.roads[ri];
+    float hw = map.roadWidth(rd.cls) * 0.5f;
+    for (uint32_t pi = 0; pi + 1 < rd.ptCount; pi++) {
+      RoadPt a = map.roadPts[rd.firstPt + pi];
+      RoadPt b = map.roadPts[rd.firstPt + pi + 1];
+      if (std::hypot(b.x - a.x, b.z - a.z) < 0.3f) continue;
+      uint32_t si = static_cast<uint32_t>(envSegs.size());
+      envSegs.push_back({a.x, a.z, b.x, b.z, hw});
+      int gx0 = std::max(0, std::min(kEnvGridW - 1, static_cast<int>(std::floor((std::min(a.x, b.x) - hw - 3.0f) / kEnvCell)) + kEnvHalf));
+      int gx1 = std::max(0, std::min(kEnvGridW - 1, static_cast<int>(std::floor((std::max(a.x, b.x) + hw + 3.0f) / kEnvCell)) + kEnvHalf));
+      int gz0 = std::max(0, std::min(kEnvGridW - 1, static_cast<int>(std::floor((std::min(a.z, b.z) - hw - 3.0f) / kEnvCell)) + kEnvHalf));
+      int gz1 = std::max(0, std::min(kEnvGridW - 1, static_cast<int>(std::floor((std::max(a.z, b.z) + hw + 3.0f) / kEnvCell)) + kEnvHalf));
+      for (int gz = gz0; gz <= gz1; gz++)
+        for (int gx = gx0; gx <= gx1; gx++)
+          envGrid[gz * kEnvGridW + gx].push_back(si);
+    }
+  }
+  auto isOnAnyRoad = [&](float x, float z, float margin) -> bool {
+    int gx = std::max(0, std::min(kEnvGridW - 1, static_cast<int>(std::floor(x / kEnvCell)) + kEnvHalf));
+    int gz = std::max(0, std::min(kEnvGridW - 1, static_cast<int>(std::floor(z / kEnvCell)) + kEnvHalf));
+    for (uint32_t si : envGrid[gz * kEnvGridW + gx]) {
+      const EnvRoadSeg& seg = envSegs[si];
+      float vx = seg.bx - seg.ax, vz = seg.bz - seg.az;
+      float l2 = vx * vx + vz * vz;
+      if (l2 < 0.01f) continue;
+      float t = std::max(0.0f, std::min(1.0f, ((x - seg.ax) * vx + (z - seg.az) * vz) / l2));
+      float dx = x - (seg.ax + vx * t), dz = z - (seg.az + vz * t);
+      float r = seg.half + margin;
+      if (dx * dx + dz * dz < r * r) return true;
+    }
+    return false;
+  };
+
   for (size_t ri = 0; ri < map.roads.size(); ri++) {
     const Road& r = map.roads[ri];
     if (r.ptCount < 2) continue;
 
     bool isMajor = (r.cls <= ROAD_SECONDARY);
     bool isBridge = (r.flags & 1) != 0;
-    float roadHalfW = std::max(2.2f, r.lanes * 1.85f);
+    float roadHalfW = map.roadWidth(r.cls) * 0.5f;
     V3 prevPoleTop = {0, 0, 0};
     bool hasPrevPole = false;
 
@@ -322,7 +363,7 @@ void EnvironmentMeshLibrary::populateFromMap(const MapData& map,
           float curbOff = roadHalfW + 0.85f;
           V3 curbPos = v3(px + nx * curbOff * side, 0.0f, pz + nz * curbOff * side);
 
-          if (!insideAnyBuilding(map, curbPos.x, curbPos.z, 1.8f)) {
+          if (!insideAnyBuilding(map, curbPos.x, curbPos.z, 1.8f) && !isOnAnyRoad(curbPos.x, curbPos.z, 0.55f)) {
             if (isMajor && ((k + ri) % 2 == 0)) {
               outProps.push_back({PROP_STREET_LAMP, curbPos, yaw + (side > 0 ? 3.14159f : 0.0f), 1.0f});
             } else if (rnd() < 0.92f) {  // denser street trees, like tree-lined Phnom Penh boulevards
@@ -338,7 +379,7 @@ void EnvironmentMeshLibrary::populateFromMap(const MapData& map,
           // Utility poles & power line cables on secondary/residential streets
           if (r.cls >= ROAD_SECONDARY && r.cls <= ROAD_RESIDENTIAL && (k % 2 == 0)) {
             V3 polePos = v3(px + nx * (roadHalfW + 1.2f), 0.0f, pz + nz * (roadHalfW + 1.2f));
-            if (!insideAnyBuilding(map, polePos.x, polePos.z, 1.5f)) {
+            if (!insideAnyBuilding(map, polePos.x, polePos.z, 1.5f) && !isOnAnyRoad(polePos.x, polePos.z, 0.70f)) {
               outProps.push_back({PROP_UTILITY_POLE, polePos, yaw, 1.0f});
               V3 poleTop = polePos + v3(0, 7.6f, 0);
               if (hasPrevPole) {
@@ -362,17 +403,17 @@ void EnvironmentMeshLibrary::populateFromMap(const MapData& map,
       // Traffic lights & road signs at major intersections
       if (isMajor && pi == 0 && r.ptCount >= 2) {
         V3 tlPos = v3(a.x + nx * (roadHalfW + 0.9f), 0.0f, a.z + nz * (roadHalfW + 0.9f));
-        if (!insideAnyBuilding(map, tlPos.x, tlPos.z, 1.8f)) {
+        if (!insideAnyBuilding(map, tlPos.x, tlPos.z, 1.8f) && !isOnAnyRoad(tlPos.x, tlPos.z, 0.55f)) {
           outProps.push_back({PROP_TRAFFIC_LIGHT, tlPos, yaw, 1.0f});
         }
       }
       if (r.cls == ROAD_TRUNK && pi % 5 == 0) {
-        V3 barPos = v3(a.x, 0.0f, a.z);
-        outProps.push_back({PROP_BARRIER, barPos, yaw, 1.0f});
+        V3 barPos = v3(a.x + nx * (roadHalfW + 0.65f), 0.0f, a.z + nz * (roadHalfW + 0.65f));
+        if (!isOnAnyRoad(barPos.x, barPos.z, 0.35f)) outProps.push_back({PROP_BARRIER, barPos, yaw, 1.0f});
       }
       if (r.cls <= ROAD_TERTIARY && pi % 6 == 1) {
         V3 signPos = v3(a.x - nx * (roadHalfW + 0.8f), 0.0f, a.z - nz * (roadHalfW + 0.8f));
-        if (!insideAnyBuilding(map, signPos.x, signPos.z, 1.5f)) {
+        if (!insideAnyBuilding(map, signPos.x, signPos.z, 1.5f) && !isOnAnyRoad(signPos.x, signPos.z, 0.55f)) {
           outProps.push_back({PROP_ROAD_SIGN, signPos, yaw, 1.0f});
         }
       }

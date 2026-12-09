@@ -992,12 +992,86 @@ void Renderer::resize(int width, int height) {
 bool Renderer::buildStaticGeometry(const Game& game) {
   const MapData& map = game.map;
 
-  // Roads as ribbons.
+  // Spatial grid of road segments for fast overlap / intersection clipping.
+  struct RoadSegRef {
+    float ax, az, bx, bz, half;
+    uint8_t cls;
+    uint32_t roadIdx;
+  };
+  std::vector<RoadSegRef> allSegs;
+  allSegs.reserve(map.roadPts.size());
+  constexpr float kCellSize = 40.0f;
+  constexpr int kGridW = 220;  // covers [-4400..+4400]
+  constexpr int kGridHalf = kGridW / 2;
+  std::vector<std::vector<uint32_t>> segGrid(kGridW * kGridW);
+
+  for (size_t ri = 0; ri < map.roads.size(); ri++) {
+    const Road& rd = map.roads[ri];
+    const float half = map.roadWidth(rd.cls) * 0.5f;
+    for (uint32_t k = 0; k + 1 < rd.ptCount; k++) {
+      const RoadPt& a = map.roadPts[rd.firstPt + k];
+      const RoadPt& b = map.roadPts[rd.firstPt + k + 1];
+      if (std::hypot(b.x - a.x, b.z - a.z) < 0.3f) continue;
+      uint32_t sIdx = static_cast<uint32_t>(allSegs.size());
+      allSegs.push_back({a.x, a.z, b.x, b.z, half, rd.cls, static_cast<uint32_t>(ri)});
+      float minX = std::min(a.x, b.x) - half - 4.0f;
+      float maxX = std::max(a.x, b.x) + half + 4.0f;
+      float minZ = std::min(a.z, b.z) - half - 4.0f;
+      float maxZ = std::max(a.z, b.z) + half + 4.0f;
+      int gx0 = std::max(0, std::min(kGridW - 1, static_cast<int>(std::floor(minX / kCellSize)) + kGridHalf));
+      int gx1 = std::max(0, std::min(kGridW - 1, static_cast<int>(std::floor(maxX / kCellSize)) + kGridHalf));
+      int gz0 = std::max(0, std::min(kGridW - 1, static_cast<int>(std::floor(minZ / kCellSize)) + kGridHalf));
+      int gz1 = std::max(0, std::min(kGridW - 1, static_cast<int>(std::floor(maxZ / kCellSize)) + kGridHalf));
+      for (int gz = gz0; gz <= gz1; gz++) {
+        for (int gx = gx0; gx <= gx1; gx++) {
+          segGrid[gz * kGridW + gx].push_back(sIdx);
+        }
+      }
+    }
+  }
+
+  auto overlapsOtherRoad = [&](float x, float z, uint32_t selfRi, int maxCls, float pad) -> bool {
+    int gx = std::max(0, std::min(kGridW - 1, static_cast<int>(std::floor(x / kCellSize)) + kGridHalf));
+    int gz = std::max(0, std::min(kGridW - 1, static_cast<int>(std::floor(z / kCellSize)) + kGridHalf));
+    for (uint32_t sIdx : segGrid[gz * kGridW + gx]) {
+      const RoadSegRef& seg = allSegs[sIdx];
+      if (seg.roadIdx == selfRi || seg.cls > maxCls) continue;
+      float vx = seg.bx - seg.ax, vz = seg.bz - seg.az;
+      float len2 = vx * vx + vz * vz;
+      if (len2 < 0.01f) continue;
+      float t = ((x - seg.ax) * vx + (z - seg.az) * vz) / len2;
+      t = std::max(0.0f, std::min(1.0f, t));
+      float cx = seg.ax + vx * t, cz = seg.az + vz * t;
+      float r = seg.half + pad;
+      float dx = x - cx, dz = z - cz;
+      if (dx * dx + dz * dz < r * r) return true;
+    }
+    return false;
+  };
+
+  // Roads as layered ribbons (eliminates Z-fighting & overlapping intersection markings/sidewalks).
   Mesh roads;
   for (size_t ri = 0; ri < map.roads.size(); ri++) {
     const Road& rd = map.roads[ri];
     const float half = map.roadWidth(rd.cls) * 0.5f;
     const V3 tint = roadTint(rd.cls);
+    const float y = 0.044f + static_cast<float>(ROAD_FOOT - std::min<int>(rd.cls, ROAD_FOOT)) * 0.0045f +
+                    static_cast<float>(ri % 7) * 0.0003f;
+
+    // Smooth asphalt corner/junction discs at road vertices
+    for (uint32_t k = 0; k < rd.ptCount; k++) {
+      const RoadPt& pt = map.roadPts[rd.firstPt + k];
+      constexpr int kSegs = 10;
+      for (int s = 0; s < kSegs; s++) {
+        float a0 = 6.2831853f * s / kSegs;
+        float a1 = 6.2831853f * (s + 1) / kSegs;
+        roads.tri(pt.x, y, pt.z, -1, -1,
+                  pt.x + std::cos(a0) * half, y, pt.z + std::sin(a0) * half, -1, -1,
+                  pt.x + std::cos(a1) * half, y, pt.z + std::sin(a1) * half, -1, -1,
+                  tint.x, tint.y, tint.z);
+      }
+    }
+
     for (uint32_t k = 0; k + 1 < rd.ptCount; k++) {
       const RoadPt& a = map.roadPts[rd.firstPt + k];
       const RoadPt& b = map.roadPts[rd.firstPt + k + 1];
@@ -1006,57 +1080,72 @@ bool Renderer::buildStaticGeometry(const Game& game) {
       if (len < 0.3f) continue;
       dx /= len; dz /= len;
       const float nx = -dz * half, nz = dx * half;
-      const float y = 0.06f;
+      const float ux = nx / half, uz = nz / half;
       roads.tri(a.x + nx, y, a.z + nz, -1, -1, a.x - nx, y, a.z - nz, -1, -1,
                 b.x - nx, y, b.z - nz, -1, -1, tint.x, tint.y, tint.z);
       roads.tri(a.x + nx, y, a.z + nz, -1, -1, b.x - nx, y, b.z - nz, -1, -1,
                 b.x + nx, y, b.z + nz, -1, -1, tint.x, tint.y, tint.z);
 
-      // Raised 3D sidewalks & curbs on city streets
+      // Raised 3D sidewalks & curbs (clipped at intersecting roads so concrete never crosses asphalt)
       if (rd.cls <= ROAD_RESIDENTIAL) {
         const float swW = 1.45f;
         const float swH = 0.14f;
-        const float ux = nx / half, uz = nz / half;
-        for (float side : {-1.0f, 1.0f}) {
-          float ox0 = (half + 0.02f) * side;
-          float ox1 = (half + swW) * side;
-          V3 swCol = {0.52f, 0.51f, 0.48f};
-          V3 curbCol = {0.42f, 0.42f, 0.40f};
-          // Curb vertical face
-          roads.tri(a.x + ux * ox0, y, a.z + uz * ox0, -1, -1,
-                    b.x + ux * ox0, y, b.z + uz * ox0, -1, -1,
-                    b.x + ux * ox0, y + swH, b.z + uz * ox0, -1, -1,
-                    curbCol.x, curbCol.y, curbCol.z);
-          roads.tri(a.x + ux * ox0, y, a.z + uz * ox0, -1, -1,
-                    b.x + ux * ox0, y + swH, b.z + uz * ox0, -1, -1,
-                    a.x + ux * ox0, y + swH, a.z + uz * ox0, -1, -1,
-                    curbCol.x, curbCol.y, curbCol.z);
-          // Sidewalk top deck
-          roads.tri(a.x + ux * ox0, y + swH, a.z + uz * ox0, -1, -1,
-                    b.x + ux * ox0, y + swH, b.z + uz * ox0, -1, -1,
-                    b.x + ux * ox1, y + swH, b.z + uz * ox1, -1, -1,
-                    swCol.x, swCol.y, swCol.z);
-          roads.tri(a.x + ux * ox0, y + swH, a.z + uz * ox0, -1, -1,
-                    b.x + ux * ox1, y + swH, b.z + uz * ox1, -1, -1,
-                    a.x + ux * ox1, y + swH, a.z + uz * ox1, -1, -1,
-                    swCol.x, swCol.y, swCol.z);
+        const float chunkStep = 5.5f;
+        for (float s = 0.0f; s < len; s += chunkStep) {
+          const float s0 = s, s1 = std::min(len, s + chunkStep);
+          const float ax0 = a.x + dx * s0, az0 = a.z + dz * s0;
+          const float bx0 = a.x + dx * s1, bz0 = a.z + dz * s1;
+          const float mx = 0.5f * (ax0 + bx0), mz = 0.5f * (az0 + bz0);
+          for (float side : {-1.0f, 1.0f}) {
+            const float ox0 = (half + 0.02f) * side;
+            const float ox1 = (half + swW) * side;
+            const float chkX = mx + ux * ((half + swW * 0.5f) * side);
+            const float chkZ = mz + uz * ((half + swW * 0.5f) * side);
+            if (overlapsOtherRoad(chkX, chkZ, static_cast<uint32_t>(ri), ROAD_FOOT, 0.35f)) continue;
+            V3 swCol = {0.52f, 0.51f, 0.48f};
+            V3 curbCol = {0.42f, 0.42f, 0.40f};
+            roads.tri(ax0 + ux * ox0, y, az0 + uz * ox0, -1, -1,
+                      bx0 + ux * ox0, y, bz0 + uz * ox0, -1, -1,
+                      bx0 + ux * ox0, y + swH, bz0 + uz * ox0, -1, -1,
+                      curbCol.x, curbCol.y, curbCol.z);
+            roads.tri(ax0 + ux * ox0, y, az0 + uz * ox0, -1, -1,
+                      bx0 + ux * ox0, y + swH, bz0 + uz * ox0, -1, -1,
+                      ax0 + ux * ox0, y + swH, az0 + uz * ox0, -1, -1,
+                      curbCol.x, curbCol.y, curbCol.z);
+            roads.tri(ax0 + ux * ox0, y + swH, az0 + uz * ox0, -1, -1,
+                      bx0 + ux * ox0, y + swH, bz0 + uz * ox0, -1, -1,
+                      bx0 + ux * ox1, y + swH, bz0 + uz * ox1, -1, -1,
+                      swCol.x, swCol.y, swCol.z);
+            roads.tri(ax0 + ux * ox0, y + swH, az0 + uz * ox0, -1, -1,
+                      bx0 + ux * ox1, y + swH, bz0 + uz * ox1, -1, -1,
+                      ax0 + ux * ox1, y + swH, az0 + uz * ox1, -1, -1,
+                      swCol.x, swCol.y, swCol.z);
+          }
         }
       }
 
-      // Double yellow center lines + dashed white lane dividers on major boulevards
+      // Double yellow center lines + dashed white lane dividers (clipped at equal/higher priority crossings)
+      const float markY = y + 0.003f;
       if (rd.cls <= ROAD_PRIMARY) {
-        const float ux = nx / half, uz = nz / half;
-        for (float off : {-0.22f, 0.22f}) {
-          const float lw = 0.11f;
-          const float ox0 = off - lw, ox1 = off + lw;
-          roads.tri(a.x + ux * ox0, y + 0.012f, a.z + uz * ox0, -1, -1,
-                    b.x + ux * ox0, y + 0.012f, b.z + uz * ox0, -1, -1,
-                    b.x + ux * ox1, y + 0.012f, b.z + uz * ox1, -1, -1,
-                    0.92f, 0.74f, 0.16f);
-          roads.tri(a.x + ux * ox0, y + 0.012f, a.z + uz * ox0, -1, -1,
-                    b.x + ux * ox1, y + 0.012f, b.z + uz * ox1, -1, -1,
-                    a.x + ux * ox1, y + 0.012f, a.z + uz * ox1, -1, -1,
-                    0.92f, 0.74f, 0.16f);
+        const float markStep = 5.0f;
+        for (float s = 0.0f; s < len; s += markStep) {
+          const float s0 = s, s1 = std::min(len, s + markStep);
+          const float x0 = a.x + dx * s0, z0 = a.z + dz * s0;
+          const float x1 = a.x + dx * s1, z1 = a.z + dz * s1;
+          const float mx = 0.5f * (x0 + x1), mz = 0.5f * (z0 + z1);
+          if (overlapsOtherRoad(mx, mz, static_cast<uint32_t>(ri), rd.cls, 0.8f)) continue;
+          for (float off : {-0.22f, 0.22f}) {
+            const float lw = 0.11f;
+            const float ox0 = off - lw, ox1 = off + lw;
+            roads.tri(x0 + ux * ox0, markY, z0 + uz * ox0, -1, -1,
+                      x1 + ux * ox0, markY, z1 + uz * ox0, -1, -1,
+                      x1 + ux * ox1, markY, z1 + uz * ox1, -1, -1,
+                      0.92f, 0.74f, 0.16f);
+            roads.tri(x0 + ux * ox0, markY, z0 + uz * ox0, -1, -1,
+                      x1 + ux * ox1, markY, z1 + uz * ox1, -1, -1,
+                      x0 + ux * ox1, markY, z0 + uz * ox1, -1, -1,
+                      0.92f, 0.74f, 0.16f);
+          }
         }
         const float laneOff = half * 0.50f;
         const float dashStep = 9.0f;
@@ -1064,16 +1153,18 @@ bool Renderer::buildStaticGeometry(const Game& game) {
           const float s0 = s, s1 = std::min(len, s + 3.4f);
           const float x0 = a.x + dx * s0, z0 = a.z + dz * s0;
           const float x1 = a.x + dx * s1, z1 = a.z + dz * s1;
+          const float mx = 0.5f * (x0 + x1), mz = 0.5f * (z0 + z1);
+          if (overlapsOtherRoad(mx, mz, static_cast<uint32_t>(ri), rd.cls, 0.8f)) continue;
           for (float side : {-1.0f, 1.0f}) {
             const float lo = side * laneOff - 0.10f;
             const float hi = side * laneOff + 0.10f;
-            roads.tri(x0 + ux * lo, y + 0.012f, z0 + uz * lo, -1, -1,
-                      x1 + ux * lo, y + 0.012f, z1 + uz * lo, -1, -1,
-                      x1 + ux * hi, y + 0.012f, z1 + uz * hi, -1, -1,
+            roads.tri(x0 + ux * lo, markY, z0 + uz * lo, -1, -1,
+                      x1 + ux * lo, markY, z1 + uz * lo, -1, -1,
+                      x1 + ux * hi, markY, z1 + uz * hi, -1, -1,
                       0.90f, 0.90f, 0.88f);
-            roads.tri(x0 + ux * lo, y + 0.012f, z0 + uz * lo, -1, -1,
-                      x1 + ux * hi, y + 0.012f, z1 + uz * hi, -1, -1,
-                      x0 + ux * hi, y + 0.012f, z0 + uz * hi, -1, -1,
+            roads.tri(x0 + ux * lo, markY, z0 + uz * lo, -1, -1,
+                      x1 + ux * hi, markY, z1 + uz * hi, -1, -1,
+                      x0 + ux * hi, markY, z0 + uz * hi, -1, -1,
                       0.90f, 0.90f, 0.88f);
           }
         }
@@ -1083,14 +1174,16 @@ bool Renderer::buildStaticGeometry(const Game& game) {
           const float s0 = s, s1 = std::min(len, s + 3.4f);
           const float x0 = a.x + dx * s0, z0 = a.z + dz * s0;
           const float x1 = a.x + dx * s1, z1 = a.z + dz * s1;
+          const float mx = 0.5f * (x0 + x1), mz = 0.5f * (z0 + z1);
+          if (overlapsOtherRoad(mx, mz, static_cast<uint32_t>(ri), rd.cls, 0.8f)) continue;
           const float w = 0.16f;
-          roads.tri(x0 - nx / half * w, y + 0.012f, z0 - nz / half * w, -1, -1,
-                    x1 - nx / half * w, y + 0.012f, z1 - nz / half * w, -1, -1,
-                    x1 + nx / half * w, y + 0.012f, z1 + nz / half * w, -1, -1,
+          roads.tri(x0 - ux * w, markY, z0 - uz * w, -1, -1,
+                    x1 - ux * w, markY, z1 - uz * w, -1, -1,
+                    x1 + ux * w, markY, z1 + uz * w, -1, -1,
                     0.88f, 0.86f, 0.78f);
-          roads.tri(x0 - nx / half * w, y + 0.012f, z0 - nz / half * w, -1, -1,
-                    x1 + nx / half * w, y + 0.012f, z1 + nz / half * w, -1, -1,
-                    x0 + nx / half * w, y + 0.012f, z0 + nz / half * w, -1, -1,
+          roads.tri(x0 - ux * w, markY, z0 - uz * w, -1, -1,
+                    x1 + ux * w, markY, z1 + uz * w, -1, -1,
+                    x0 + ux * w, markY, z0 + uz * w, -1, -1,
                     0.88f, 0.86f, 0.78f);
         }
       }
