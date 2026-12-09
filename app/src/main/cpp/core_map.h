@@ -144,10 +144,15 @@ class MapData {
   bool onBridge(float x, float z) const;
   float roadSurfaceY(float x, float z) const;
   bool inWater(float x, float z) const;
+  bool isOnRoad(float x, float z, float pad = 0.0f) const;
   float roadWidth(uint8_t cls) const;
 
  private:
+  struct RoadSegEntry { float ax, az, bx, bz, half; };
   void buildBridgeTable();
+  void buildRoadGrid();
+  std::vector<RoadSegEntry> roadSegs_;
+  std::vector<std::vector<uint32_t>> roadGrid_;
   const char* lastError_ = "";
 };
 

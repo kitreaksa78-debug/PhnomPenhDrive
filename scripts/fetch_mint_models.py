@@ -49,7 +49,6 @@ PEOPLE_COLLECTIONS = [
 VEHICLE_COLLECTIONS = [
     "https://mint.gg/free-3d-models/style/realistic/cars",
     "https://mint.gg/free-3d-models/collection/vehicles",
-    "https://mint.gg/free-3d-models/collection/motorcycles",
 ]
 
 PROP_COLLECTIONS = [
@@ -63,7 +62,6 @@ DIRECT_PEOPLE = {
     "realistic-young-black-man": "https://cdn.mint.gg/owned-artifacts/0b6b76619b7d387795458c8d842a054d549526ba7d8f7626550691be3c62f440",
     "realistic-middle-aged-woman": "https://cdn.mint.gg/owned-artifacts/4be9e0f8de6316cccb2ccde36d7a667f6739966338ad0f5b0ccd377b16018f2d",
     "realistic-male-body-model": "https://cdn.mint.gg/owned-artifacts/9cac30e546625e245083cfa106f9b263fbd166582b8c48ba0afaa549f6f3f3cc",
-    "human-figure-sitting-pose": "https://cdn.mint.gg/owned-artifacts/3019ec40068d0ddec80689b0a223eccb4cb3a897b868d8cb529243c7ce287304",
     "low-poly-human-character": "https://cdn.mint.gg/owned-artifacts/1f3903d1fde8cc424dc3909ea71c156c8953c00944e9fe57ae17e9e2d5307294",
 }
 
@@ -74,8 +72,6 @@ DIRECT_VEHICLES = {
     "utility-service-truck": "https://cdn.mint.gg/owned-artifacts/8b75dc4e6ebf3e7ace1ef0e9080c6bdcde95acda4de5c10605bcc14c10809d8c",
     "gold-sports-car": "https://cdn.mint.gg/owned-artifacts/aea794d9f72dc46ad1dbde93db24a3e51704af4e9482fdbe6dbda56c66b9b322",
     "yellow-sports-car": "https://cdn.mint.gg/owned-artifacts/cf5985381df444d6869d04e90690da4eef504e944f8b3c659254025101774674",
-    "blue-street-motorbike": "https://cdn.mint.gg/owned-artifacts/3e7e6206c66300fda648a0570a411fcea5dd0d38b7c32edf48e53ae11aaf799e",
-    "red-commuter-motorcycle": "https://cdn.mint.gg/owned-artifacts/9038aeb64f021beff3d91a4d1485ec095ddbf77fa885dc6372aa889acb7efeeb",
 }
 
 DIRECT_PROPS = {
@@ -94,8 +90,6 @@ SEED_PEOPLE = list(DIRECT_PEOPLE.keys()) + [
 
 SEED_VEHICLES = list(DIRECT_VEHICLES.keys()) + [
     "blue-suv",
-    "auto-rickshaw",
-    "blue-sport-bike-motorcycle",
     "black-sedan-car",
     "black-suv",
     "city-transit-bus",
@@ -109,6 +103,21 @@ SKIP_PATH_PREFIXES = (
     "tag/",
     "search",
     "free-3d-models",
+)
+
+BAD_PEOPLE_WORDS = (
+    "sitting", "cyclist", "bust", "statue", "skeleton", "robot", "monster",
+    "zombie", "dragon", "animal", "horse", "dog", "cat", "chair", "lying",
+    "crouch", "kneel", "baby", "mannequin", "anime-fox", "goblin", "orc",
+    "elf", "fairy", "head-", "hand-", "earring", "anatomy", "muscle",
+)
+
+BAD_VEHICLE_WORDS = (
+    "1920s", "1930s", "1940s", "1950s", "tractor", "hearse", "forklift",
+    "excavator", "tank", "plane", "aircraft", "jet", "helicopter", "drone",
+    "boat", "ship", "train", "bicycle", "bike", "motorcycle", "motorbike",
+    "scooter", "moped", "rickshaw", "cutaway", "engine", "sled", "carriage",
+    "cart", "wheelchair", "skateboard",
 )
 
 
@@ -153,7 +162,7 @@ def fetch_html_smart(url: str, timeout: int = 25) -> str:
     return ""
 
 
-def discover_slugs_from_collections(urls, target_count: int, seed_slugs=None) -> list:
+def discover_slugs_from_collections(urls, target_count: int, seed_slugs=None, bad_words=()) -> list:
     slugs = []
     seen = set()
     for s in (seed_slugs or []):
@@ -177,6 +186,8 @@ def discover_slugs_from_collections(urls, target_count: int, seed_slugs=None) ->
             for m in re.finditer(r'(?:https?://mint\.gg)?/free-3d-models/([a-z0-9][a-z0-9\-]{2,80})', html, re.I):
                 slug = m.group(1).strip("/").lower()
                 if any(slug.startswith(p) for p in SKIP_PATH_PREFIXES) or slug.endswith(".webp"):
+                    continue
+                if any(bw in slug for bw in bad_words):
                     continue
                 if slug not in seen:
                     seen.add(slug)
@@ -413,7 +424,7 @@ def build_pack_and_atlas(glb_paths: list, mode: str, out_pack: str, out_atlas: s
         if mode == "people":
             scale = 1.74 / max(max_y - min_y, 0.01)
             norm_pos = [((p[0] - cx) * scale, (p[1] - min_y) * scale, (p[2] - cz) * scale) for p in pos]
-            cells = (0.042, 0.072, 0.125)
+            cells = (0.028, 0.052, 0.095)
             cfn = classify_human_vert
         elif mode == "vehicles":
             dx = max_x - min_x
@@ -425,7 +436,7 @@ def build_pack_and_atlas(glb_paths: list, mode: str, out_pack: str, out_atlas: s
                 nrm = [(n[2], n[1], -n[0]) for n in nrm]
             else:
                 norm_pos = [((p[0] - cx) * scale, (p[1] - min_y) * scale, (p[2] - cz) * scale) for p in pos]
-            cells = (0.095, 0.165, 0.28)
+            cells = (0.052, 0.105, 0.20)
             cfn = None
         else:
             scale = 5.2 / max(max_y - min_y, 0.01)
@@ -487,8 +498,8 @@ def main() -> int:
     os.makedirs(CACHE_DIR, exist_ok=True)
     print(f"Crawling mint.gg for {args.people} people, {args.vehicles} vehicles, {args.props} props...")
 
-    people_slugs = discover_slugs_from_collections(PEOPLE_COLLECTIONS, args.people, SEED_PEOPLE)
-    vehicle_slugs = discover_slugs_from_collections(VEHICLE_COLLECTIONS, args.vehicles, SEED_VEHICLES)
+    people_slugs = discover_slugs_from_collections(PEOPLE_COLLECTIONS, args.people, SEED_PEOPLE, BAD_PEOPLE_WORDS)
+    vehicle_slugs = discover_slugs_from_collections(VEHICLE_COLLECTIONS, args.vehicles, SEED_VEHICLES, BAD_VEHICLE_WORDS)
     prop_slugs = discover_slugs_from_collections(PROP_COLLECTIONS, args.props, list(DIRECT_PROPS.keys()))
 
     print(f"Discovered slugs: people={len(people_slugs)}, vehicles={len(vehicle_slugs)}, props={len(prop_slugs)}")

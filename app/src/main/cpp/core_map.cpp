@@ -147,6 +147,7 @@ bool MapData::load(const uint8_t* data, size_t size) {
 
   grid.build(buildings, buildPts, 50.0f);
   buildBridgeTable();
+  buildRoadGrid();
   return true;
 }
 
@@ -463,6 +464,58 @@ bool MapData::inWater(float x, float z) const {
   if (onBridge(x, z)) return false;
   for (const WaterPoly& w : waters) {
     if (pointInPolygon(waterPts, w.firstPt, w.ptCount, x, z)) return true;
+  }
+  return false;
+}
+
+
+void MapData::buildRoadGrid() {
+  roadSegs_.clear();
+  constexpr float kCell = 40.0f;
+  constexpr int kGridW = 220;
+  constexpr int kHalf = kGridW / 2;
+  roadGrid_.assign(kGridW * kGridW, {});
+  for (const Road& rd : roads) {
+    if (rd.ptCount < 2) continue;
+    const float hw = roadWidth(rd.cls) * 0.5f;
+    for (uint32_t k = 0; k + 1 < rd.ptCount; k++) {
+      const RoadPt& a = roadPts[rd.firstPt + k];
+      const RoadPt& b = roadPts[rd.firstPt + k + 1];
+      if (std::hypot(b.x - a.x, b.z - a.z) < 0.3f) continue;
+      const uint32_t si = static_cast<uint32_t>(roadSegs_.size());
+      roadSegs_.push_back({a.x, a.z, b.x, b.z, hw});
+      int gx0 = std::max(0, std::min(kGridW - 1, static_cast<int>(std::floor((std::min(a.x, b.x) - hw - 3.0f) / kCell)) + kHalf));
+      int gx1 = std::max(0, std::min(kGridW - 1, static_cast<int>(std::floor((std::max(a.x, b.x) + hw + 3.0f) / kCell)) + kHalf));
+      int gz0 = std::max(0, std::min(kGridW - 1, static_cast<int>(std::floor((std::min(a.z, b.z) - hw - 3.0f) / kCell)) + kHalf));
+      int gz1 = std::max(0, std::min(kGridW - 1, static_cast<int>(std::floor((std::max(a.z, b.z) + hw + 3.0f) / kCell)) + kHalf));
+      for (int gz = gz0; gz <= gz1; gz++) {
+        for (int gx = gx0; gx <= gx1; gx++) {
+          roadGrid_[gz * kGridW + gx].push_back(si);
+        }
+      }
+    }
+  }
+}
+
+bool MapData::isOnRoad(float x, float z, float pad) const {
+  if (roadGrid_.empty()) return false;
+  constexpr float kCell = 40.0f;
+  constexpr int kGridW = 220;
+  constexpr int kHalf = kGridW / 2;
+  int gx = std::max(0, std::min(kGridW - 1, static_cast<int>(std::floor(x / kCell)) + kHalf));
+  int gz = std::max(0, std::min(kGridW - 1, static_cast<int>(std::floor(z / kCell)) + kHalf));
+  for (uint32_t si : roadGrid_[gz * kGridW + gx]) {
+    const RoadSegEntry& seg = roadSegs_[si];
+    const float vx = seg.bx - seg.ax, vz = seg.bz - seg.az;
+    const float l2 = vx * vx + vz * vz;
+    if (l2 < 0.01f) continue;
+    float t = ((x - seg.ax) * vx + (z - seg.az) * vz) / l2;
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    const float dx = x - (seg.ax + vx * t);
+    const float dz = z - (seg.az + vz * t);
+    const float r = seg.half + pad;
+    if (dx * dx + dz * dz < r * r) return true;
   }
   return false;
 }

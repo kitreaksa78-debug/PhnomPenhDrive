@@ -68,7 +68,7 @@ float sampleTexShadow(vec4 sc) {
       sh += (proj.z - 0.0016 <= d) ? 1.0 : 0.0;
     }
   }
-  return mix(0.36, 1.0, sh / 9.0);
+  return mix(0.30, 1.0, sh / 9.0);
 }
 void main() {
   vec3 c;
@@ -530,13 +530,21 @@ void main() {
     vec3 st = texture(uAlbedoTex, triUV).rgb;
     albedo = mix(albedo, st * 1.15, 0.65);
   } else if (uAlbedoMode > 2.5) {
-    albedo = texture(uAlbedoTex, vUV).rgb * vColor;
+    vec3 texCol = texture(uAlbedoTex, vUV).rgb * vColor;
+    if (uUsePaint > 1.5) {
+      // Rich metallic car paint while keeping dark tires, grilles & tinted glass dark
+      float lum = dot(texCol, vec3(0.299, 0.587, 0.114));
+      float mask = smoothstep(0.14, 0.32, lum);
+      albedo = mix(texCol, uPaint * (0.55 + 0.85 * lum), mask * 0.82);
+    } else {
+      albedo = texCol;
+    }
   } else if (uAlbedoMode > 1.5 && vColor.g > vColor.r * 1.15 && vWorld.y > 2.2) {
     vec4 fol = texture(uAlbedoTex, vWorld.xz * 0.45 + vWorld.y * 0.35);
     if (fol.a < 0.32) discard;
     albedo = mix(albedo, fol.rgb * 1.15, 0.75);
   }
-  if (uUsePaint > 0.5 && metal > 0.38 && metal < 0.46 && rough < 0.22) {
+  if (uUsePaint > 0.5 && uUsePaint < 1.5 && metal > 0.38 && metal < 0.46 && rough < 0.22) {
     albedo = uPaint;
   }
   vec3 F0 = mix(vec3(0.04), albedo, metal);
@@ -835,7 +843,7 @@ bool Renderer::init(const AssetLoader& loader) {
               float f[8];
               std::memcpy(f, bytes.data() + off + i * 36, 32);
               md.vertices[i] = {f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7],
-                                1.0f, 1.0f, 1.0f, 0.25f, 0.20f, 1.0f, 0.0f};
+                                1.0f, 1.0f, 1.0f, 0.16f, 0.38f, 1.0f, 0.0f};
             }
             md.indices.resize(ic);
             for (uint32_t i = 0; i < ic; i++) {
@@ -1838,18 +1846,32 @@ void Renderer::renderShadowPass(const Game& game, const M4& lightVP) {
     drawDepth(propGpu_[p.kind][LOD1],
               matMul(matTranslate(p.pos), matMul(matRotY(p.yaw), matScale(v3(p.scale, p.scale, p.scale)))));
   }
-  auto drawVehDepth = [&](int arch, float x, float z, float heading) {
+  auto drawVehDepth = [&](int arch, int packVariant, float x, float z, float heading) {
     float dx = x - game.px, dz = z - game.pz;
-    if (dx * dx + dz * dz > 100.0f * 100.0f) return;
-    int mIdx = (arch >= 0 && arch < vehLib_.count()) ? arch : 0;
+    if (dx * dx + dz * dz > 80.0f * 80.0f) return;
     float vy = game.map.roadSurfaceY(x, z);
-    drawDepth(vehGpu_[mIdx].body[LOD1], matMul(matTranslate(v3(x, vy, z)), matRotY(heading)));
+    M4 m = matMul(matTranslate(v3(x, vy, z)), matRotY(heading));
+    if (arch < ARCH_TUKTUK && !vehPackGpu_.empty() && packVariant >= 0) {
+      size_t idx = static_cast<size_t>(packVariant) % vehPackGpu_.size();
+      drawDepth(vehPackGpu_[idx][1], m);
+      return;
+    }
+    int mIdx = (arch >= 0 && arch < vehLib_.count()) ? arch : 0;
+    drawDepth(vehGpu_[mIdx].body[LOD1], m);
   };
   int playerArch = vehLib_.archForModel(game.model);
-  if (game.onFoot) drawVehDepth(playerArch, game.carX, game.carZ, game.carHeading);
-  else drawVehDepth(playerArch, game.px, game.pz, game.heading);
+  if (game.onFoot) drawVehDepth(playerArch, game.playerVariant, game.carX, game.carZ, game.carHeading);
+  else drawVehDepth(playerArch, game.playerVariant, game.px, game.pz, game.heading);
   for (const auto& c : game.traffic) {
-    drawVehDepth(getVehicleVariant(c.variant).arch, c.x, c.z, c.heading);
+    drawVehDepth(getVehicleVariant(c.variant).arch, c.variant, c.x, c.z, c.heading);
+  }
+  if (!charBatch_.empty() && charVbo_ && charIbo_) {
+    M4 ident = matIdentity();
+    glUniformMatrix4fv(uShadMvp_, 1, GL_FALSE, matMul(lightVP, ident).m);
+    glBindBuffer(GL_ARRAY_BUFFER, charVbo_);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, charIbo_);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(VertexPBR), nullptr);
+    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(charBatch_.indices.size()), GL_UNSIGNED_INT, nullptr);
   }
 
   glDisableVertexAttribArray(0);
@@ -1945,17 +1967,17 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
   auto drawVehicle = [&](int arch, int packVariant, float x, float z, float heading, float steerAng, float spinAng) {
     float dx = x - game.camX, dz = z - game.camZ;
     float dist = std::sqrt(dx * dx + dz * dz);
-    if (dist > 340.0f) return;
-    if (!vehPackGpu_.empty() && vehPackTex_ && packVariant >= 0) {
+    if (dist > 250.0f) return;
+    const bool isOpenMotoOrTuk = (arch >= ARCH_TUKTUK);
+    if (!isOpenMotoOrTuk && !vehPackGpu_.empty() && vehPackTex_ && packVariant >= 0) {
       size_t idx = static_cast<size_t>(packVariant) % vehPackGpu_.size();
-      int lod = dist < 35.0f ? 0 : (dist < 110.0f ? 1 : 2);
+      int lod = dist < 24.0f ? 0 : (dist < 75.0f ? 1 : 2);
       float vy = game.map.roadSurfaceY(x, z);
       M4 carMat = matMul(matTranslate(v3(x, vy, z)), matRotY(heading));
       glActiveTexture(GL_TEXTURE3);
       glBindTexture(GL_TEXTURE_2D, vehPackTex_);
       glUniform1i(uPbrAlbedoTex_, 3);
       glUniform1f(uPbrAlbedoMode_, 3.0f);
-      glUniform1f(uPbrUsePaint_, 0.0f);
       drawGpuMesh(vehPackGpu_[idx][lod], carMat, vp);
       glUniform1f(uPbrAlbedoMode_, 0.0f);
       return;
@@ -1979,8 +2001,8 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
   };
 
   float playerSpin = game.distanceDriven / 0.39f;
-  glUniform1f(uPbrUsePaint_, 1.0f);
-  glUniform3f(uPbrPaint_, 0.76f, 0.12f, 0.14f);  // Red Cambodian sports coupe / vehicle
+  glUniform1f(uPbrUsePaint_, vehPackGpu_.empty() ? 1.0f : 2.0f);
+  glUniform3f(uPbrPaint_, 0.86f, 0.10f, 0.14f);  // Metallic crimson sports car paint
   int pArch = vehLib_.archForModel(game.model);
   if (game.onFoot) {
     drawVehicle(pArch, game.playerVariant, game.carX, game.carZ, game.carHeading, 0.0f, playerSpin);
@@ -1990,7 +2012,7 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
   for (size_t i = 0; i < game.traffic.size(); i++) {
     const auto& c = game.traffic[i];
     const VehicleVariant vv = getVehicleVariant(c.variant);
-    glUniform1f(uPbrUsePaint_, 1.0f);
+    glUniform1f(uPbrUsePaint_, vehPackGpu_.empty() ? 1.0f : 0.0f);
     glUniform3f(uPbrPaint_, vv.paintColor.x, vv.paintColor.y, vv.paintColor.z);
     float cSpin = (c.s * c.dir) / 0.35f;
     drawVehicle(vv.arch, c.variant, c.x, c.z, c.heading, 0.0f, cSpin);
@@ -2026,12 +2048,15 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
       drvRoot = matMul(matTranslate(v3(game.px + std::sin(game.heading) * fwdOff, drvY + 0.68f,
                                        game.pz + std::cos(game.heading) * fwdOff)),
                        matRotY(game.heading));
-    } else {
+    } else if (vehPackGpu_.empty()) {
       drvRoot = matMul(matTranslate(v3(game.px - std::cos(game.heading) * 0.36f, drvY + 0.28f,
                                        game.pz + std::sin(game.heading) * 0.36f)),
                        matRotY(game.heading));
+      charRig_.emitPosedMesh(charBatch_, LOD1, ANIM_DRIVE, timeSeconds, drvRoot, game.playerVariant);
     }
-    charRig_.emitPosedMesh(charBatch_, LOD1, ANIM_DRIVE, timeSeconds, drvRoot, game.playerVariant);
+    if (game.model == VEH_TUKTUK || game.model == VEH_MOTO) {
+      charRig_.emitPosedMesh(charBatch_, LOD1, ANIM_DRIVE, timeSeconds, drvRoot, game.playerVariant);
+    }
   }
   // Traffic motorcycle & tuk-tuk 3D riders
   for (size_t i = 0; i < game.traffic.size(); i++) {
@@ -2051,8 +2076,8 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
     const auto& p = game.peds[i];
     float dx = p.x - game.camX, dz = p.z - game.camZ;
     float dist = std::sqrt(dx * dx + dz * dz);
-    if (dist > 160.0f) continue;
-    int lod = dist < 30.0f ? LOD0 : (dist < 75.0f ? LOD1 : LOD2);
+    if (dist > 115.0f) continue;
+    int lod = dist < 18.0f ? LOD0 : (dist < 55.0f ? LOD1 : LOD2);
     CharAnimState st = (p.running || p.speed > 2.4f) ? ANIM_RUN : ANIM_WALK;
     M4 pRoot = matMul(matTranslate(v3(p.x, 0.0f, p.z)), matRotY(p.heading));
     charRig_.emitPosedMesh(charBatch_, lod, st, p.phase, pRoot, p.variant);
@@ -2825,8 +2850,8 @@ void Renderer::draw(const Game& game, const HudState& hud, float timeSeconds) {
 
   // 3D Trees, Landmarks, Vehicles & Characters are rendered via PBR pass below.
 
-  // Contact shadows under the cars, blended and without depth writes.
-  buildShadowVertices(game);
+  // Real 3D car & pedestrian shadows are cast by renderShadowPass onto road/grass.
+  shadowVerts_.clear();
   if (!shadowVerts_.empty()) {
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);

@@ -258,29 +258,33 @@ void Game::spawnPeds(int count) {
   peds.clear();
   if (drivableRoads_.empty()) return;
   for (int i = 0; i < count; i++) {
-    Pedestrian p;
-    p.road = drivableRoads_[static_cast<size_t>(rnd01() * (drivableRoads_.size() - 1))];
-    const float len = roads_.total[p.road];
-    if (len < 12.0f) continue;
-    p.s = rnd01() * len;
-    p.dir = rnd01() < 0.5f ? 1.0f : -1.0f;
-    p.sideSign = rnd01() < 0.5f ? 1.0f : -1.0f;
-    p.speed = 0.9f + rnd01() * 0.8f;
-    p.phase = rnd01() * 6.2831f;
-    p.look = rnd01() < 0.5f ? 0 : 1;
-    p.variant = static_cast<int>(rnd01() * 99.99f) % 100;
-    p.running = (rnd01() < 0.16f);
-    if (p.running) p.speed = 2.6f + rnd01() * 1.1f;
-    float x = 0, z = 0, h = 0;
-    if (!sampleRoad(p.road, p.s, &x, &z, &h)) continue;
-    const Road& rd = map.roads[p.road];
-    const float side = p.sideSign * (map.roadWidth(rd.cls) * 0.5f + 1.4f);
-    p.x = x + std::cos(h) * side;
-    p.z = z - std::sin(h) * side;
-    p.heading = h;
-    const float dxp = p.x - px, dzp = p.z - pz;
-    if (dxp * dxp + dzp * dzp < 12.0f * 12.0f) continue;
-    peds.push_back(p);
+    for (int attempt = 0; attempt < 6; attempt++) {
+      Pedestrian p;
+      p.road = drivableRoads_[static_cast<size_t>(rnd01() * (drivableRoads_.size() - 1))];
+      const float len = roads_.total[p.road];
+      if (len < 12.0f) continue;
+      p.s = rnd01() * len;
+      p.dir = rnd01() < 0.5f ? 1.0f : -1.0f;
+      p.sideSign = rnd01() < 0.5f ? 1.0f : -1.0f;
+      p.speed = 0.9f + rnd01() * 0.8f;
+      p.phase = rnd01() * 6.2831f;
+      p.look = rnd01() < 0.5f ? 0 : 1;
+      p.variant = static_cast<int>(rnd01() * 99.99f) % 100;
+      p.running = (rnd01() < 0.16f);
+      if (p.running) p.speed = 2.6f + rnd01() * 1.1f;
+      float x = 0, z = 0, h = 0;
+      if (!sampleRoad(p.road, p.s, &x, &z, &h)) continue;
+      const Road& rd = map.roads[p.road];
+      const float side = p.sideSign * (map.roadWidth(rd.cls) * 0.5f + 0.95f);
+      p.x = x + std::cos(h) * side;
+      p.z = z - std::sin(h) * side;
+      if (map.isOnRoad(p.x, p.z, 0.35f) || map.inWater(p.x, p.z)) continue;
+      p.heading = h;
+      const float dxp = p.x - px, dzp = p.z - pz;
+      if (dxp * dxp + dzp * dzp < 12.0f * 12.0f) continue;
+      peds.push_back(p);
+      break;
+    }
   }
 }
 
@@ -320,9 +324,10 @@ bool Game::relocatePed(Pedestrian& p, float minD, float maxD) {
     if (!sampleRoad(ri, s, &x, &z, &h)) continue;
     const Road& rd = map.roads[ri];
     const float dir = rnd01() < 0.5f ? 1.0f : -1.0f;
-    const float side = dir * (map.roadWidth(rd.cls) * 0.5f + 1.4f);
+    const float side = dir * (map.roadWidth(rd.cls) * 0.5f + 0.95f);
     const float sx = x + std::cos(h) * side;
     const float sz = z - std::sin(h) * side;
+    if (map.isOnRoad(sx, sz, 0.35f) || map.inWater(sx, sz)) continue;
     const float d = std::hypot(sx - px, sz - pz);
     if (d < minD || d > maxD) continue;
     p.road = ri;
@@ -349,17 +354,21 @@ void Game::updatePeds(float dt) {
     }
     // Pause gently if the player's vehicle is right next to them.
     const float pace = (!onFoot && far2 < 4.5f * 4.5f) ? 0.0f : 1.0f;
-    p.s += p.speed * pace * dt * p.dir;
-    if (p.s > len) { p.s = len; p.dir = -1.0f; }
-    if (p.s < 0.0f) { p.s = 0.0f; p.dir = 1.0f; }
+    float nextS = p.s + p.speed * pace * dt * p.dir;
+    if (nextS > len) { nextS = len; p.dir = -1.0f; }
+    if (nextS < 0.0f) { nextS = 0.0f; p.dir = 1.0f; }
     float h = 0;
     float nx = p.x, nz = p.z;
-    if (!sampleRoad(p.road, p.s, &nx, &nz, &h)) continue;
+    if (!sampleRoad(p.road, nextS, &nx, &nz, &h)) continue;
     const Road& rd = map.roads[p.road];
-    // Stay on the same sidewalk (p.sideSign) when turning around so peds never jump across streets!
-    const float side = p.sideSign * (map.roadWidth(rd.cls) * 0.5f + 1.4f);
+    const float side = p.sideSign * (map.roadWidth(rd.cls) * 0.5f + 0.95f);
     nx += std::cos(h) * side;
     nz -= std::sin(h) * side;
+    // Never step onto any asphalt road or intersection; turn around cleanly on sidewalk!
+    if (map.isOnRoad(nx, nz, 0.25f) || map.inWater(nx, nz)) {
+      p.dir = -p.dir;
+      continue;
+    }
     map.grid.query(nx, nz, 3.0f, [&](uint32_t bIdx) {
       float dx = 0, dz = 0;
       if (pushCircleOutOfPolygon(map, map.buildings[bIdx], nx, nz, 0.55f, &dx, &dz)) {
@@ -367,6 +376,11 @@ void Game::updatePeds(float dt) {
         nz += dz;
       }
     });
+    if (map.isOnRoad(nx, nz, 0.20f)) {
+      p.dir = -p.dir;
+      continue;
+    }
+    p.s = nextS;
     p.x = nx;
     p.z = nz;
     p.heading = h + (p.dir > 0 ? 0.0f : 3.14159265f);
