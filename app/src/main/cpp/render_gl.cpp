@@ -843,7 +843,7 @@ bool Renderer::init(const AssetLoader& loader) {
               std::memcpy(&idx, bytes.data() + off + vbytes + i * 2, 2);
               md.indices[i] = idx;
             }
-            uploadMesh(md, &vehPackGpu_[m][l]);
+            uploadGpuMesh(md, &vehPackGpu_[m][l]);
           }
           off += vbytes + ibytes;
         }
@@ -969,7 +969,7 @@ void Renderer::shutdown() {
   if (humanPackTex_) glDeleteTextures(1, &humanPackTex_);
   if (vehPackTex_) glDeleteTextures(1, &vehPackTex_);
   for (auto& vp : vehPackGpu_) {
-    for (int l = 0; l < 3; l++) destroyGpuMesh(&vp[l]);
+    for (int l = 0; l < 3; l++) deleteGpuMesh(&vp[l]);
   }
   vehPackGpu_.clear();
   if (pbrNormTex_) glDeleteTextures(1, &pbrNormTex_);
