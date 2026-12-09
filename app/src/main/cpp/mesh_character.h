@@ -90,10 +90,13 @@ struct CharacterRig {
   std::array<LODGroup, kTopStyles> topExtraMeshes;
   LODGroup glassesMesh;
   std::vector<RealHumanLod> realLods_;
+  std::vector<std::vector<RealHumanLod>> realPack_;
 
   void build();
   bool loadRealMesh(const uint8_t* data, size_t size);
-  bool hasRealMesh() const { return !realLods_.empty(); }
+  bool loadRealPack(const uint8_t* data, size_t size);
+  bool hasRealPack() const { return !realPack_.empty(); }
+  bool hasRealMesh() const { return !realPack_.empty() || !realLods_.empty(); }
 
   // Evaluates world-space bone matrices for a given animation state and phase [0..2pi].
   void evaluatePose(CharAnimState state, float phase, const M4& rootTransform,

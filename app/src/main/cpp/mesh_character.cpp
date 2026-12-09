@@ -491,12 +491,56 @@ bool CharacterRig::loadRealMesh(const uint8_t* data, size_t size) {
   return true;
 }
 
+bool CharacterRig::loadRealPack(const uint8_t* data, size_t size) {
+  realPack_.clear();
+  if (!data || size < 12 || std::memcmp(data, "PPPK0001", 8) != 0) return false;
+  size_t off = 8;
+  uint32_t count = 0;
+  std::memcpy(&count, data + off, 4);
+  off += 4;
+  if (count == 0 || count > 256) return false;
+  realPack_.resize(count);
+  for (uint32_t m = 0; m < count; m++) {
+    if (off + 4 > size) { realPack_.clear(); return false; }
+    uint32_t lodCount = 0;
+    std::memcpy(&lodCount, data + off, 4);
+    off += 4;
+    if (lodCount == 0 || lodCount > 4) { realPack_.clear(); return false; }
+    realPack_[m].resize(lodCount);
+    for (uint32_t l = 0; l < lodCount; l++) {
+      if (off + 8 > size) { realPack_.clear(); return false; }
+      uint32_t vc = 0, ic = 0;
+      std::memcpy(&vc, data + off, 4);
+      std::memcpy(&ic, data + off + 4, 4);
+      off += 8;
+      const size_t vbytes = static_cast<size_t>(vc) * 36;
+      const size_t ibytes = static_cast<size_t>(ic) * 2;
+      if (off + vbytes + ibytes > size) { realPack_.clear(); return false; }
+      realPack_[m][l].verts.resize(vc);
+      for (uint32_t i = 0; i < vc; i++) {
+        RealHumanVert& rv = realPack_[m][l].verts[i];
+        std::memcpy(&rv.x, data + off + i * 36, 32);
+        rv.bone = data[off + i * 36 + 32];
+        rv.weight = data[off + i * 36 + 33];
+      }
+      off += vbytes;
+      realPack_[m][l].indices.resize(ic);
+      std::memcpy(realPack_[m][l].indices.data(), data + off, ibytes);
+      off += ibytes;
+    }
+  }
+  return true;
+}
+
 void CharacterRig::emitPosedMesh(MeshData& out, int lod, CharAnimState state, float phase,
                                  const M4& rootTransform, int variantId) const {
   const HumanVariant hv = getHumanVariant(variantId);
-  if (!realLods_.empty()) {
-    const int rl = std::min(std::max(lod, 0), static_cast<int>(realLods_.size()) - 1);
-    const RealHumanLod& src = realLods_[rl];
+  if (!realPack_.empty() || !realLods_.empty()) {
+    const std::vector<RealHumanLod>& packLods = !realPack_.empty()
+        ? realPack_[static_cast<size_t>(((variantId % static_cast<int>(realPack_.size())) + static_cast<int>(realPack_.size())) % static_cast<int>(realPack_.size()))]
+        : realLods_;
+    const int rl = std::min(std::max(lod, 0), static_cast<int>(packLods.size()) - 1);
+    const RealHumanLod& src = packLods[rl];
     const float sw = std::sin(phase);
 
     const V3 lSh = { 0.175f, 1.40f, -0.02f};
@@ -564,7 +608,7 @@ void CharacterRig::emitPosedMesh(MeshData& out, int lod, CharAnimState state, fl
     const int vid = ((variantId % 100) + 100) % 100;
     V3 shirtTint = {1.0f, 1.0f, 1.0f};
     V3 pantsTint = {1.0f, 1.0f, 1.0f};
-    if (vid != 0) {
+    if (vid != 0 && realPack_.empty()) {
       shirtTint = {0.75f + hv.shirtColor.x * 0.95f,
                    0.75f + hv.shirtColor.y * 0.95f,
                    0.75f + hv.shirtColor.z * 0.95f};
@@ -607,7 +651,7 @@ void CharacterRig::emitPosedMesh(MeshData& out, int lod, CharAnimState state, fl
       }
 
       V3 tint = {1.0f, 1.0f, 1.0f};
-      if (vid != 0) {
+      if (vid != 0 && realPack_.empty()) {
         if (rv.y > 0.92f && rv.y < 1.44f && rv.bone == 0) tint = shirtTint;
         else if (rv.y <= 0.92f && rv.y > 0.12f) tint = pantsTint;
       }

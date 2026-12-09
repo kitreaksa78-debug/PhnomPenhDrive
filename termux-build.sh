@@ -39,6 +39,8 @@ rm -rf build/java build/dex build/lib build/assets
 mkdir -p build/lib/arm64-v8a build/java build/dex build/assets/tex
 cp app/src/main/assets/map.ppmap build/assets/
 cp app/src/main/assets/*.ppmesh build/assets/ 2>/dev/null || true
+cp app/src/main/assets/*.pppack build/assets/ 2>/dev/null || true
+cp app/src/main/assets/mint_manifest.json build/assets/ 2>/dev/null || true
 cp app/src/main/assets/tex/*.pptex build/assets/tex/
 cp app/src/main/assets/tex/*.png build/assets/tex/ 2>/dev/null || true
 

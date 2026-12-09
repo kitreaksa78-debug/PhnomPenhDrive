@@ -804,6 +804,52 @@ bool Renderer::init(const AssetLoader& loader) {
   if (loader("tex/glass_facade_albedo.png", bytes)) loadTexture(bytes, &glassFacadeTex_, true);
   if (loader("tex/human_diffuse.png", bytes)) loadTexture(bytes, &humanTex_, true);
   if (loader("human_real.ppmesh", bytes)) charRig_.loadRealMesh(bytes.data(), bytes.size());
+  if (loader("tex/human_pack_atlas.png", bytes)) loadTexture(bytes, &humanPackTex_, true);
+  if (loader("human_pack.pppack", bytes)) charRig_.loadRealPack(bytes.data(), bytes.size());
+  if (loader("tex/vehicle_pack_atlas.png", bytes)) loadTexture(bytes, &vehPackTex_, true);
+  if (loader("vehicle_pack.pppack", bytes) && bytes.size() >= 12 && std::memcmp(bytes.data(), "PPPK0001", 8) == 0) {
+    size_t off = 8;
+    uint32_t cnt = 0;
+    std::memcpy(&cnt, bytes.data() + off, 4);
+    off += 4;
+    if (cnt > 0 && cnt <= 256) {
+      vehPackGpu_.resize(cnt);
+      for (uint32_t m = 0; m < cnt; m++) {
+        if (off + 4 > bytes.size()) { vehPackGpu_.clear(); break; }
+        uint32_t lc = 0;
+        std::memcpy(&lc, bytes.data() + off, 4);
+        off += 4;
+        for (uint32_t l = 0; l < lc; l++) {
+          if (off + 8 > bytes.size()) { vehPackGpu_.clear(); break; }
+          uint32_t vc = 0, ic = 0;
+          std::memcpy(&vc, bytes.data() + off, 4);
+          std::memcpy(&ic, bytes.data() + off + 4, 4);
+          off += 8;
+          const size_t vbytes = static_cast<size_t>(vc) * 36;
+          const size_t ibytes = static_cast<size_t>(ic) * 2;
+          if (off + vbytes + ibytes > bytes.size()) { vehPackGpu_.clear(); break; }
+          if (l < 3) {
+            MeshData md;
+            md.vertices.resize(vc);
+            for (uint32_t i = 0; i < vc; i++) {
+              float f[8];
+              std::memcpy(f, bytes.data() + off + i * 36, 32);
+              md.vertices[i] = {f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7],
+                                1.0f, 1.0f, 1.0f, 0.25f, 0.20f, 1.0f, 0.0f};
+            }
+            md.indices.resize(ic);
+            for (uint32_t i = 0; i < ic; i++) {
+              uint16_t idx = 0;
+              std::memcpy(&idx, bytes.data() + off + vbytes + i * 2, 2);
+              md.indices[i] = idx;
+            }
+            uploadMesh(md, &vehPackGpu_[m][l]);
+          }
+          off += vbytes + ibytes;
+        }
+      }
+    }
+  }
 
   glGenBuffers(1, &groundVbo_);
   glGenBuffers(1, &fullVbo_);
@@ -920,6 +966,12 @@ void Renderer::shutdown() {
   if (monumentTex_) glDeleteTextures(1, &monumentTex_);
   if (glassFacadeTex_) glDeleteTextures(1, &glassFacadeTex_);
   if (humanTex_) glDeleteTextures(1, &humanTex_);
+  if (humanPackTex_) glDeleteTextures(1, &humanPackTex_);
+  if (vehPackTex_) glDeleteTextures(1, &vehPackTex_);
+  for (auto& vp : vehPackGpu_) {
+    for (int l = 0; l < 3; l++) destroyGpuMesh(&vp[l]);
+  }
+  vehPackGpu_.clear();
   if (pbrNormTex_) glDeleteTextures(1, &pbrNormTex_);
   if (pbrSurfTex_) glDeleteTextures(1, &pbrSurfTex_);
   if (shadowDepthTex_) glDeleteTextures(1, &shadowDepthTex_);
@@ -1797,10 +1849,24 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
   glUniform1f(uPbrAlbedoMode_, 0.0f);
 
   // 3. Player & Traffic 3D Vehicles (100 Car & Motorcycle Variants) + Animated Wheels
-  auto drawVehicle = [&](int arch, float x, float z, float heading, float steerAng, float spinAng) {
+  auto drawVehicle = [&](int arch, int packVariant, float x, float z, float heading, float steerAng, float spinAng) {
     float dx = x - game.camX, dz = z - game.camZ;
     float dist = std::sqrt(dx * dx + dz * dz);
     if (dist > 340.0f) return;
+    if (!vehPackGpu_.empty() && vehPackTex_ && packVariant >= 0) {
+      size_t idx = static_cast<size_t>(packVariant) % vehPackGpu_.size();
+      int lod = dist < 35.0f ? 0 : (dist < 110.0f ? 1 : 2);
+      float vy = game.map.roadSurfaceY(x, z);
+      M4 carMat = matMul(matTranslate(v3(x, vy, z)), matRotY(heading));
+      glActiveTexture(GL_TEXTURE3);
+      glBindTexture(GL_TEXTURE_2D, vehPackTex_);
+      glUniform1i(uPbrAlbedoTex_, 3);
+      glUniform1f(uPbrAlbedoMode_, 3.0f);
+      glUniform1f(uPbrUsePaint_, 0.0f);
+      drawGpuMesh(vehPackGpu_[idx][lod], carMat, vp);
+      glUniform1f(uPbrAlbedoMode_, 0.0f);
+      return;
+    }
     int mIdx = (arch >= 0 && arch < vehLib_.count()) ? arch : 0;
     const VehicleAsset& va = vehLib_.getByArch(mIdx);
     int lod = va.body.selectLOD(dist);
@@ -1824,9 +1890,9 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
   glUniform3f(uPbrPaint_, 0.76f, 0.12f, 0.14f);  // Red Cambodian sports coupe / vehicle
   int pArch = vehLib_.archForModel(game.model);
   if (game.onFoot) {
-    drawVehicle(pArch, game.carX, game.carZ, game.carHeading, 0.0f, playerSpin);
+    drawVehicle(pArch, game.playerVariant, game.carX, game.carZ, game.carHeading, 0.0f, playerSpin);
   } else {
-    drawVehicle(pArch, game.px, game.pz, game.heading, hud.steer * 0.45f, playerSpin);
+    drawVehicle(pArch, game.playerVariant, game.px, game.pz, game.heading, hud.steer * 0.45f, playerSpin);
   }
   for (size_t i = 0; i < game.traffic.size(); i++) {
     const auto& c = game.traffic[i];
@@ -1834,7 +1900,7 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
     glUniform1f(uPbrUsePaint_, 1.0f);
     glUniform3f(uPbrPaint_, vv.paintColor.x, vv.paintColor.y, vv.paintColor.z);
     float cSpin = (c.s * c.dir) / 0.35f;
-    drawVehicle(vv.arch, c.x, c.z, c.heading, 0.0f, cSpin);
+    drawVehicle(vv.arch, c.variant, c.x, c.z, c.heading, 0.0f, cSpin);
   }
   glUniform1f(uPbrUsePaint_, 0.0f);
 
@@ -1899,9 +1965,9 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
     charRig_.emitPosedMesh(charBatch_, lod, st, p.phase, pRoot, p.variant);
   }
   if (!charBatch_.empty()) {
-    if (humanTex_ && charRig_.hasRealMesh()) {
+    if (charRig_.hasRealMesh() && ((charRig_.hasRealPack() && humanPackTex_) || humanTex_)) {
       glActiveTexture(GL_TEXTURE3);
-      glBindTexture(GL_TEXTURE_2D, humanTex_);
+      glBindTexture(GL_TEXTURE_2D, (charRig_.hasRealPack() && humanPackTex_) ? humanPackTex_ : humanTex_);
       glUniform1i(uPbrAlbedoTex_, 3);
       glUniform1f(uPbrAlbedoMode_, 3.0f);
     }
