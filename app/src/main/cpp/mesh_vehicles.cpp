@@ -467,40 +467,6 @@ void buildTukTukBody(MeshData& out, int lod) {
   mb.addBox(v3(0.48f, 0.56f, -1.48f), v3(0.16f, 0.09f, 0.04f));
 }
 
-void buildMotoBody(MeshData& out, int lod) {
-  MeshBuilder mb(out);
-  if (lod == LOD3) {
-    mb.setMaterial(mat::carPaint({0.06f, 0.06f, 0.07f}));
-    mb.addBox(v3(0, 0.68f, 0), v3(0.46f, 0.85f, 1.85f));
-    return;
-  }
-  // Frame & engine block
-  mb.setMaterial(mat::steel());
-  mb.addBox(v3(0, 0.52f, 0.0f), v3(0.28f, 0.36f, 0.95f));
-  // Fuel tank & fairing
-  mb.setMaterial(mat::carPaint({0.06f, 0.06f, 0.07f}));  // black motorbike, like the reference
-  mb.addBeveledBox(v3(0, 0.80f, 0.24f), v3(0.32f, 0.24f, 0.52f), 0.05f);
-  mb.addBeveledBox(v3(0, 0.78f, 0.62f), v3(0.38f, 0.36f, 0.28f), 0.04f);
-  // Saddle seat
-  mb.setMaterial(mat::interiorSeat());
-  mb.addBeveledBox(v3(0, 0.76f, -0.32f), v3(0.28f, 0.12f, 0.68f), 0.04f);
-  // Front fork & handlebars
-  mb.setMaterial(mat::chrome());
-  M4 forkRot = matMul(matTranslate(v3(0, 0.72f, 0.62f)), matRotX(0.35f));
-  mb.addCylinder(v3(-0.08f, -0.35f, 0), 0.025f, 0.025f, 0.72f, 6, true, true, &forkRot);
-  mb.addCylinder(v3(0.08f, -0.35f, 0), 0.025f, 0.025f, 0.72f, 6, true, true, &forkRot);
-  mb.addBox(v3(0, 1.06f, 0.52f), v3(0.68f, 0.04f, 0.04f));
-  // Exhaust pipe
-  if (lod <= LOD1) {
-    mb.addBox(v3(0.20f, 0.34f, -0.45f), v3(0.07f, 0.08f, 0.85f));
-  }
-  // Headlight & tail light
-  mb.setMaterial(mat::headlight());
-  mb.addBox(v3(0, 0.90f, 0.78f), v3(0.18f, 0.12f, 0.05f));
-  mb.setMaterial(mat::brakeLight());
-  mb.addBox(v3(0, 0.76f, -0.82f), v3(0.14f, 0.08f, 0.04f));
-}
-
 void buildBusBody(MeshData& out, int lod) {
   MeshBuilder mb(out);
   float len = 10.6f, wid = 2.48f, h = 2.85f;
@@ -592,6 +558,109 @@ void buildTruckBody(MeshData& out, int lod) {
   mb.addBox(v3(hw - 0.26f, 0.72f, -hl + 0.02f), v3(0.28f, 0.14f, 0.05f));
 }
 
+
+void buildTaxiOrPoliceAddon(MeshData& out, int lod, bool isPolice) {
+  if (lod == LOD3) return;
+  MeshBuilder mb(out);
+  if (isPolice) {
+    mb.setMaterial(mat::carPaint({0.90f, 0.92f, 0.96f}));
+    mb.addBeveledBox(v3(0, 1.49f, -0.05f), v3(0.40f, 0.08f, 0.22f), 0.02f);
+    mb.setMaterial(mat::brakeLight());
+    mb.addBox(v3(-0.36f, 1.50f, -0.05f), v3(0.32f, 0.09f, 0.20f));
+    mb.setMaterial(mat::neonSign({0.14f, 0.42f, 1.0f}));
+    mb.addBox(v3(0.36f, 1.50f, -0.05f), v3(0.32f, 0.09f, 0.20f));
+  } else {
+    mb.setMaterial(mat::neonSign({1.0f, 0.84f, 0.16f}));
+    mb.addBeveledBox(v3(0, 1.49f, 0.10f), v3(0.42f, 0.11f, 0.18f), 0.02f);
+  }
+}
+
+void buildSuvRoofRack(MeshData& out, int lod) {
+  if (lod >= LOD2) return;
+  MeshBuilder mb(out);
+  mb.setMaterial(mat::darkTrim());
+  mb.addBox(v3(-0.58f, 1.72f, -0.25f), v3(0.06f, 0.06f, 1.75f));
+  mb.addBox(v3(0.58f, 1.72f, -0.25f), v3(0.06f, 0.06f, 1.75f));
+  mb.addBox(v3(0, 1.73f, 0.45f), v3(1.16f, 0.04f, 0.06f));
+  mb.addBox(v3(0, 1.73f, -0.85f), v3(1.16f, 0.04f, 0.06f));
+}
+
+void buildMotoArchBody(MeshData& out, int lod, int motoKind) {
+  // motoKind: 0=Scooter, 1=Underbone, 2=Sportbike, 3=Touring
+  MeshBuilder mb(out);
+  V3 paint = (motoKind == 0) ? v3(0.86f, 0.86f, 0.88f)
+           : (motoKind == 1) ? v3(0.14f, 0.24f, 0.48f)
+           : (motoKind == 2) ? v3(0.76f, 0.12f, 0.14f)
+                             : v3(0.24f, 0.34f, 0.26f);
+  if (lod == LOD3) {
+    mb.setMaterial(mat::carPaint(paint));
+    mb.addBox(v3(0, 0.68f, 0), v3(0.46f, 0.85f, 1.85f));
+    return;
+  }
+
+  mb.setMaterial(mat::steel());
+  mb.addBox(v3(0, 0.46f, 0.0f), v3(0.24f, 0.30f, 0.88f));
+
+  if (motoKind == 0) {
+    // Scooter: step-through floorboard, wide front apron, bulbous rear body
+    mb.setMaterial(mat::darkTrim());
+    mb.addBox(v3(0, 0.30f, 0.10f), v3(0.36f, 0.07f, 0.56f));
+    mb.setMaterial(mat::carPaint(paint));
+    mb.addBeveledBox(v3(0, 0.72f, 0.54f), v3(0.40f, 0.58f, 0.28f), 0.05f);
+    mb.addBeveledBox(v3(0, 0.56f, -0.36f), v3(0.42f, 0.34f, 0.68f), 0.05f);
+    mb.setMaterial(mat::interiorSeat());
+    mb.addBeveledBox(v3(0, 0.76f, -0.28f), v3(0.30f, 0.12f, 0.66f), 0.04f);
+  } else if (motoKind == 1) {
+    // Underbone (Honda Dream / Wave): slim backbone, leg shield, rear rack
+    mb.setMaterial(mat::carPaint(paint));
+    mb.addBeveledBox(v3(0, 0.66f, 0.36f), v3(0.34f, 0.46f, 0.24f), 0.04f);
+    mb.addBeveledBox(v3(0, 0.60f, -0.26f), v3(0.26f, 0.24f, 0.72f), 0.04f);
+    mb.setMaterial(mat::interiorSeat());
+    mb.addBeveledBox(v3(0, 0.76f, -0.24f), v3(0.26f, 0.11f, 0.64f), 0.03f);
+    if (lod <= LOD1) {
+      mb.setMaterial(mat::chrome());
+      mb.addBox(v3(0, 0.75f, -0.70f), v3(0.24f, 0.04f, 0.22f));
+    }
+  } else if (motoKind == 2) {
+    // Sportbike: aggressive front fairing, sculpted fuel tank, upswept tail, windscreen
+    mb.setMaterial(mat::carPaint(paint));
+    mb.addBeveledBox(v3(0, 0.80f, 0.22f), v3(0.34f, 0.24f, 0.52f), 0.05f);
+    mb.addBeveledBox(v3(0, 0.76f, 0.62f), v3(0.42f, 0.42f, 0.34f), 0.05f);
+    mb.addBeveledBox(v3(0, 0.82f, -0.58f), v3(0.26f, 0.16f, 0.48f), 0.04f);
+    mb.setMaterial(mat::glass());
+    mb.addBox(v3(0, 1.02f, 0.66f), v3(0.32f, 0.18f, 0.14f));
+    mb.setMaterial(mat::interiorSeat());
+    mb.addBeveledBox(v3(0, 0.76f, -0.24f), v3(0.28f, 0.10f, 0.54f), 0.03f);
+  } else {
+    // Touring / Adventure: tall windshield, rugged tank, dual side panniers
+    mb.setMaterial(mat::carPaint(paint));
+    mb.addBeveledBox(v3(0, 0.84f, 0.24f), v3(0.38f, 0.28f, 0.54f), 0.05f);
+    mb.addBeveledBox(v3(0, 0.84f, 0.60f), v3(0.44f, 0.40f, 0.30f), 0.05f);
+    mb.setMaterial(mat::glass());
+    mb.addBox(v3(0, 1.16f, 0.64f), v3(0.36f, 0.28f, 0.06f));
+    mb.setMaterial(mat::interiorSeat());
+    mb.addBeveledBox(v3(0, 0.80f, -0.26f), v3(0.32f, 0.12f, 0.66f), 0.04f);
+    mb.setMaterial(mat::darkTrim());
+    mb.addBeveledBox(v3(-0.30f, 0.64f, -0.48f), v3(0.18f, 0.28f, 0.42f), 0.03f);
+    mb.addBeveledBox(v3(0.30f, 0.64f, -0.48f), v3(0.18f, 0.28f, 0.42f), 0.03f);
+  }
+
+  // Front fork & handlebars
+  mb.setMaterial(mat::chrome());
+  M4 forkRot = matMul(matTranslate(v3(0, 0.72f, 0.62f)), matRotX(0.35f));
+  mb.addCylinder(v3(-0.08f, -0.35f, 0), 0.025f, 0.025f, 0.72f, 6, true, true, &forkRot);
+  mb.addCylinder(v3(0.08f, -0.35f, 0), 0.025f, 0.025f, 0.72f, 6, true, true, &forkRot);
+  mb.addBox(v3(0, 1.04f, 0.50f), v3(motoKind == 3 ? 0.74f : 0.64f, 0.04f, 0.04f));
+  if (lod <= LOD1) {
+    mb.addBox(v3(0.20f, 0.34f, -0.45f), v3(0.07f, 0.08f, 0.85f));
+    if (motoKind == 2) mb.addBox(v3(-0.20f, 0.34f, -0.45f), v3(0.07f, 0.08f, 0.85f));
+  }
+  mb.setMaterial(mat::headlight());
+  mb.addBox(v3(0, 0.90f, 0.78f), v3(0.18f, 0.12f, 0.05f));
+  mb.setMaterial(mat::brakeLight());
+  mb.addBox(v3(0, 0.76f, -0.82f), v3(0.14f, 0.08f, 0.04f));
+}
+
 void buildWheelLODs(LODGroup& wheelGroup, float radius, float width) {
   wheelGroup.name = "wheel";
   int segs[LOD_COUNT] = {24, 16, 10, 6};
@@ -605,50 +674,200 @@ void buildWheelLODs(LODGroup& wheelGroup, float radius, float width) {
 
 }  // namespace
 
+VehicleVariant getVehicleVariant(int variantId) {
+  int id = ((variantId % 100) + 100) % 100;
+  static const V3 kCarPaints[20] = {
+      {0.82f, 0.14f, 0.14f}, {0.14f, 0.34f, 0.74f}, {0.86f, 0.87f, 0.90f},
+      {0.14f, 0.15f, 0.17f}, {0.56f, 0.58f, 0.62f}, {0.16f, 0.44f, 0.28f},
+      {0.86f, 0.64f, 0.14f}, {0.42f, 0.24f, 0.14f}, {0.18f, 0.50f, 0.60f},
+      {0.58f, 0.18f, 0.38f}, {0.74f, 0.42f, 0.16f}, {0.26f, 0.30f, 0.42f},
+      {0.76f, 0.72f, 0.58f}, {0.20f, 0.24f, 0.20f}, {0.46f, 0.14f, 0.18f},
+      {0.12f, 0.26f, 0.44f}, {0.66f, 0.68f, 0.72f}, {0.34f, 0.44f, 0.24f},
+      {0.88f, 0.78f, 0.20f}, {0.30f, 0.20f, 0.38f},
+  };
+
+  VehicleVariant v;
+  v.paintColor = kCarPaints[(id * 7 + id / 5) % 20];
+
+  // 40 distinct motorcycle variants (ids 60..99) + 60 distinct car/truck/tuktuk variants (ids 0..59)
+  if (id >= 60) {
+    int m = id - 60;
+    int motoArch[4] = {ARCH_SCOOTER, ARCH_UNDERBONE, ARCH_SPORTBIKE, ARCH_TOURING_MOTO};
+    v.arch = motoArch[m % 4];
+    v.baseModel = VEH_MOTO;
+    v.isMoto = true;
+  } else {
+    static const int kCarArches[12] = {
+        ARCH_SEDAN, ARCH_SUV, ARCH_SPORTS_COUPE, ARCH_HATCHBACK,
+        ARCH_PICKUP, ARCH_TUKTUK, ARCH_SEDAN, ARCH_SUV,
+        ARCH_TAXI, ARCH_POLICE, ARCH_BUS, ARCH_TRUCK,
+    };
+    v.arch = kCarArches[id % 12];
+    v.isMoto = false;
+    switch (v.arch) {
+      case ARCH_SUV: v.baseModel = VEH_SUV; break;
+      case ARCH_PICKUP: v.baseModel = VEH_PICKUP; break;
+      case ARCH_TUKTUK: v.baseModel = VEH_TUKTUK; v.paintColor = {0.76f, 0.12f, 0.14f}; break;
+      case ARCH_BUS: v.baseModel = VEH_BUS; break;
+      case ARCH_TRUCK: v.baseModel = VEH_TRUCK; break;
+      case ARCH_TAXI: v.baseModel = VEH_SEDAN; v.paintColor = {0.90f, 0.70f, 0.12f}; break;
+      case ARCH_POLICE: v.baseModel = VEH_SEDAN; v.paintColor = {0.14f, 0.20f, 0.34f}; break;
+      default: v.baseModel = VEH_SEDAN; break;
+    }
+  }
+  return v;
+}
+
 void VehicleMeshLibrary::buildAll() {
   assets_.clear();
-  assets_.resize(VEH_MODEL_COUNT);
+  assets_.resize(ARCH_COUNT);
 
-  // 0: VEH_SUV
+  auto set4Wheels = [](VehicleAsset& a, float r, float w, float wx, float fz, float rz) {
+    buildWheelLODs(a.wheel, r, w);
+    a.wheels = {
+        {{-wx, r, fz}, r, w, true},
+        {{ wx, r, fz}, r, w, true},
+        {{-wx, r, rz}, r, w, false},
+        {{ wx, r, rz}, r, w, false},
+    };
+  };
+
+  // ARCH_SUV
   {
-    VehicleAsset& a = assets_[VEH_SUV];
+    VehicleAsset& a = assets_[ARCH_SUV];
     a.body.name = "SUV";
     for (int l = 0; l < LOD_COUNT; l++) {
       buildFourWheelCarBody(a.body.lods[l], l, {0.84f, 0.85f, 0.88f},
                             4.85f, 1.90f, 0.68f, 0.74f, 1.25f, 0.48f, true, false);
+      buildSuvRoofRack(a.body.lods[l], l);
       a.body.lods[l].computeBounds();
     }
-    buildWheelLODs(a.wheel, 0.39f, 0.26f);
-    a.wheels = {
-        {{-0.86f, 0.39f, 1.48f}, 0.39f, 0.26f, true},
-        {{0.86f, 0.39f, 1.48f}, 0.39f, 0.26f, true},
-        {{-0.86f, 0.39f, -1.46f}, 0.39f, 0.26f, false},
-        {{0.86f, 0.39f, -1.46f}, 0.39f, 0.26f, false},
-    };
+    set4Wheels(a, 0.39f, 0.26f, 0.86f, 1.48f, -1.46f);
     a.collision = {{0, 0.86f, 0}, {0.95f, 0.86f, 2.45f}};
   }
 
-  // 1: VEH_SEDAN (Sports Coupe)
+  // ARCH_SPORTS_COUPE
   {
-    VehicleAsset& a = assets_[VEH_SEDAN];
+    VehicleAsset& a = assets_[ARCH_SPORTS_COUPE];
     a.body.name = "SportsCoupe";
     for (int l = 0; l < LOD_COUNT; l++) {
       buildSportsCoupeBody(a.body.lods[l], l, {0.76f, 0.12f, 0.14f});
       a.body.lods[l].computeBounds();
     }
-    buildWheelLODs(a.wheel, 0.35f, 0.25f);
-    a.wheels = {
-        {{-0.86f, 0.35f, 1.40f}, 0.35f, 0.25f, true},
-        {{0.86f, 0.35f, 1.40f}, 0.35f, 0.25f, true},
-        {{-0.86f, 0.35f, -1.36f}, 0.35f, 0.25f, false},
-        {{0.86f, 0.35f, -1.36f}, 0.35f, 0.25f, false},
-    };
+    set4Wheels(a, 0.35f, 0.25f, 0.86f, 1.40f, -1.36f);
     a.collision = {{0, 0.65f, 0}, {0.96f, 0.65f, 2.33f}};
   }
 
-  // 2: VEH_TUKTUK
+  // ARCH_SEDAN
   {
-    VehicleAsset& a = assets_[VEH_TUKTUK];
+    VehicleAsset& a = assets_[ARCH_SEDAN];
+    a.body.name = "Sedan";
+    for (int l = 0; l < LOD_COUNT; l++) {
+      buildFourWheelCarBody(a.body.lods[l], l, {0.72f, 0.74f, 0.78f},
+                            4.58f, 1.82f, 0.56f, 0.62f, 1.24f, 0.92f, false, false);
+      a.body.lods[l].computeBounds();
+    }
+    set4Wheels(a, 0.34f, 0.23f, 0.82f, 1.42f, -1.40f);
+    a.collision = {{0, 0.70f, 0}, {0.91f, 0.70f, 2.29f}};
+  }
+
+  // ARCH_HATCHBACK
+  {
+    VehicleAsset& a = assets_[ARCH_HATCHBACK];
+    a.body.name = "Hatchback";
+    for (int l = 0; l < LOD_COUNT; l++) {
+      buildFourWheelCarBody(a.body.lods[l], l, {0.22f, 0.52f, 0.76f},
+                            4.10f, 1.78f, 0.56f, 0.66f, 1.05f, 0.38f, false, false);
+      a.body.lods[l].computeBounds();
+    }
+    set4Wheels(a, 0.33f, 0.22f, 0.80f, 1.32f, -1.28f);
+    a.collision = {{0, 0.72f, 0}, {0.89f, 0.72f, 2.05f}};
+  }
+
+  // ARCH_PICKUP
+  {
+    VehicleAsset& a = assets_[ARCH_PICKUP];
+    a.body.name = "Pickup";
+    for (int l = 0; l < LOD_COUNT; l++) {
+      buildFourWheelCarBody(a.body.lods[l], l, {0.22f, 0.34f, 0.28f},
+                            5.30f, 1.92f, 0.74f, 0.74f, 1.32f, 1.85f, false, true);
+      a.body.lods[l].computeBounds();
+    }
+    set4Wheels(a, 0.42f, 0.28f, 0.88f, 1.68f, -1.58f);
+    a.collision = {{0, 0.93f, 0}, {0.96f, 0.93f, 2.68f}};
+  }
+
+  // ARCH_TAXI
+  {
+    VehicleAsset& a = assets_[ARCH_TAXI];
+    a.body.name = "Taxi";
+    for (int l = 0; l < LOD_COUNT; l++) {
+      buildFourWheelCarBody(a.body.lods[l], l, {0.90f, 0.70f, 0.12f},
+                            4.58f, 1.82f, 0.56f, 0.62f, 1.24f, 0.92f, false, false);
+      buildTaxiOrPoliceAddon(a.body.lods[l], l, false);
+      a.body.lods[l].computeBounds();
+    }
+    set4Wheels(a, 0.34f, 0.23f, 0.82f, 1.42f, -1.40f);
+    a.collision = {{0, 0.74f, 0}, {0.91f, 0.74f, 2.29f}};
+  }
+
+  // ARCH_POLICE
+  {
+    VehicleAsset& a = assets_[ARCH_POLICE];
+    a.body.name = "Police";
+    for (int l = 0; l < LOD_COUNT; l++) {
+      buildFourWheelCarBody(a.body.lods[l], l, {0.14f, 0.20f, 0.34f},
+                            4.66f, 1.84f, 0.56f, 0.62f, 1.26f, 0.92f, false, false);
+      buildTaxiOrPoliceAddon(a.body.lods[l], l, true);
+      a.body.lods[l].computeBounds();
+    }
+    set4Wheels(a, 0.35f, 0.24f, 0.83f, 1.42f, -1.40f);
+    a.collision = {{0, 0.76f, 0}, {0.92f, 0.76f, 2.33f}};
+  }
+
+  // ARCH_BUS
+  {
+    VehicleAsset& a = assets_[ARCH_BUS];
+    a.body.name = "Bus";
+    for (int l = 0; l < LOD_COUNT; l++) {
+      buildBusBody(a.body.lods[l], l);
+      a.body.lods[l].computeBounds();
+    }
+    buildWheelLODs(a.wheel, 0.50f, 0.30f);
+    a.wheels = {
+        {{-1.10f, 0.50f, 3.30f}, 0.50f, 0.30f, true},
+        {{ 1.10f, 0.50f, 3.30f}, 0.50f, 0.30f, true},
+        {{-1.10f, 0.50f, -2.50f}, 0.50f, 0.30f, false},
+        {{ 1.10f, 0.50f, -2.50f}, 0.50f, 0.30f, false},
+        {{-1.10f, 0.50f, -3.65f}, 0.50f, 0.30f, false},
+        {{ 1.10f, 0.50f, -3.65f}, 0.50f, 0.30f, false},
+    };
+    a.collision = {{0, 1.60f, 0}, {1.24f, 1.60f, 5.30f}};
+  }
+
+  // ARCH_TRUCK
+  {
+    VehicleAsset& a = assets_[ARCH_TRUCK];
+    a.body.name = "Truck";
+    for (int l = 0; l < LOD_COUNT; l++) {
+      buildTruckBody(a.body.lods[l], l);
+      a.body.lods[l].computeBounds();
+    }
+    buildWheelLODs(a.wheel, 0.50f, 0.30f);
+    a.wheels = {
+        {{-1.06f, 0.50f, 2.65f}, 0.50f, 0.30f, true},
+        {{ 1.06f, 0.50f, 2.65f}, 0.50f, 0.30f, true},
+        {{-1.06f, 0.50f, -1.65f}, 0.50f, 0.30f, false},
+        {{ 1.06f, 0.50f, -1.65f}, 0.50f, 0.30f, false},
+        {{-1.06f, 0.50f, -2.85f}, 0.50f, 0.30f, false},
+        {{ 1.06f, 0.50f, -2.85f}, 0.50f, 0.30f, false},
+    };
+    a.collision = {{0, 1.65f, 0}, {1.21f, 1.65f, 3.90f}};
+  }
+
+  // ARCH_TUKTUK
+  {
+    VehicleAsset& a = assets_[ARCH_TUKTUK];
     a.body.name = "TukTuk";
     for (int l = 0; l < LOD_COUNT; l++) {
       buildTukTukBody(a.body.lods[l], l);
@@ -658,90 +877,59 @@ void VehicleMeshLibrary::buildAll() {
     a.wheels = {
         {{0.0f, 0.25f, 1.06f}, 0.25f, 0.14f, true},
         {{-0.64f, 0.25f, -0.92f}, 0.25f, 0.14f, false},
-        {{0.64f, 0.25f, -0.92f}, 0.25f, 0.14f, false},
+        {{ 0.64f, 0.25f, -0.92f}, 0.25f, 0.14f, false},
     };
     a.collision = {{0, 0.92f, 0}, {0.72f, 0.92f, 1.55f}};
   }
 
-  // 3: VEH_MOTO
-  {
-    VehicleAsset& a = assets_[VEH_MOTO];
-    a.body.name = "Motorcycle";
+  // 4 distinct motorcycle 3D archetypes: Scooter, Underbone, Sportbike, Touring
+  const char* motoNames[4] = {"Scooter", "Underbone", "Sportbike", "TouringMoto"};
+  for (int m = 0; m < 4; m++) {
+    VehicleAsset& a = assets_[ARCH_SCOOTER + m];
+    a.body.name = motoNames[m];
     for (int l = 0; l < LOD_COUNT; l++) {
-      buildMotoBody(a.body.lods[l], l);
+      buildMotoArchBody(a.body.lods[l], l, m);
       a.body.lods[l].computeBounds();
     }
-    buildWheelLODs(a.wheel, 0.30f, 0.11f);
+    float wr = (m == 0) ? 0.24f : 0.30f;
+    buildWheelLODs(a.wheel, wr, 0.11f);
     a.wheels = {
-        {{0.0f, 0.30f, 0.68f}, 0.30f, 0.11f, true},
-        {{0.0f, 0.30f, -0.66f}, 0.30f, 0.11f, false},
+        {{0.0f, wr,  0.66f}, wr, 0.11f, true},
+        {{0.0f, wr, -0.64f}, wr, 0.11f, false},
     };
     a.collision = {{0, 0.72f, 0}, {0.39f, 0.72f, 1.00f}};
   }
+}
 
-  // 4: VEH_PICKUP
-  {
-    VehicleAsset& a = assets_[VEH_PICKUP];
-    a.body.name = "Pickup";
-    for (int l = 0; l < LOD_COUNT; l++) {
-      buildFourWheelCarBody(a.body.lods[l], l, {0.22f, 0.34f, 0.28f},
-                            5.30f, 1.92f, 0.74f, 0.74f, 1.32f, 1.85f, false, true);
-      a.body.lods[l].computeBounds();
-    }
-    buildWheelLODs(a.wheel, 0.42f, 0.28f);
-    a.wheels = {
-        {{-0.88f, 0.42f, 1.68f}, 0.42f, 0.28f, true},
-        {{0.88f, 0.42f, 1.68f}, 0.42f, 0.28f, true},
-        {{-0.88f, 0.42f, -1.58f}, 0.42f, 0.28f, false},
-        {{0.88f, 0.42f, -1.58f}, 0.42f, 0.28f, false},
-    };
-    a.collision = {{0, 0.93f, 0}, {0.96f, 0.93f, 2.68f}};
-  }
+const VehicleAsset& VehicleMeshLibrary::getByArch(int arch) const {
+  if (arch < 0 || arch >= static_cast<int>(assets_.size())) return assets_[0];
+  return assets_[arch];
+}
 
-  // 5: VEH_BUS
-  {
-    VehicleAsset& a = assets_[VEH_BUS];
-    a.body.name = "Bus";
-    for (int l = 0; l < LOD_COUNT; l++) {
-      buildBusBody(a.body.lods[l], l);
-      a.body.lods[l].computeBounds();
-    }
-    buildWheelLODs(a.wheel, 0.50f, 0.30f);
-    a.wheels = {
-        {{-1.10f, 0.50f, 3.30f}, 0.50f, 0.30f, true},
-        {{1.10f, 0.50f, 3.30f}, 0.50f, 0.30f, true},
-        {{-1.10f, 0.50f, -2.50f}, 0.50f, 0.30f, false},
-        {{1.10f, 0.50f, -2.50f}, 0.50f, 0.30f, false},
-        {{-1.10f, 0.50f, -3.65f}, 0.50f, 0.30f, false},
-        {{1.10f, 0.50f, -3.65f}, 0.50f, 0.30f, false},
-    };
-    a.collision = {{0, 1.60f, 0}, {1.24f, 1.60f, 5.30f}};
-  }
-
-  // 6: VEH_TRUCK
-  {
-    VehicleAsset& a = assets_[VEH_TRUCK];
-    a.body.name = "Truck";
-    for (int l = 0; l < LOD_COUNT; l++) {
-      buildTruckBody(a.body.lods[l], l);
-      a.body.lods[l].computeBounds();
-    }
-    buildWheelLODs(a.wheel, 0.50f, 0.30f);
-    a.wheels = {
-        {{-1.06f, 0.50f, 2.65f}, 0.50f, 0.30f, true},
-        {{1.06f, 0.50f, 2.65f}, 0.50f, 0.30f, true},
-        {{-1.06f, 0.50f, -1.65f}, 0.50f, 0.30f, false},
-        {{1.06f, 0.50f, -1.65f}, 0.50f, 0.30f, false},
-        {{-1.06f, 0.50f, -2.85f}, 0.50f, 0.30f, false},
-        {{1.06f, 0.50f, -2.85f}, 0.50f, 0.30f, false},
-    };
-    a.collision = {{0, 1.65f, 0}, {1.21f, 1.65f, 3.90f}};
+int VehicleMeshLibrary::archForModel(int model) const {
+  switch (model) {
+    case VEH_SUV:    return ARCH_SUV;
+    case VEH_SEDAN:  return ARCH_SPORTS_COUPE;
+    case VEH_TUKTUK: return ARCH_TUKTUK;
+    case VEH_MOTO:   return ARCH_SPORTBIKE;
+    case VEH_PICKUP: return ARCH_PICKUP;
+    case VEH_BUS:    return ARCH_BUS;
+    case VEH_TRUCK:  return ARCH_TRUCK;
+    default:         return ARCH_SPORTS_COUPE;
   }
 }
 
 const VehicleAsset& VehicleMeshLibrary::get(int model) const {
-  if (model < 0 || model >= static_cast<int>(assets_.size())) return assets_[0];
-  return assets_[model];
+  switch (model) {
+    case VEH_SUV:    return getByArch(ARCH_SUV);
+    case VEH_SEDAN:  return getByArch(ARCH_SPORTS_COUPE);
+    case VEH_TUKTUK: return getByArch(ARCH_TUKTUK);
+    case VEH_MOTO:   return getByArch(ARCH_SPORTBIKE);
+    case VEH_PICKUP: return getByArch(ARCH_PICKUP);
+    case VEH_BUS:    return getByArch(ARCH_BUS);
+    case VEH_TRUCK:  return getByArch(ARCH_TRUCK);
+    default:         return getByArch(ARCH_SPORTS_COUPE);
+  }
 }
 
 }  // namespace pp

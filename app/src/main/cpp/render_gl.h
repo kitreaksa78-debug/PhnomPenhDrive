@@ -105,6 +105,7 @@ class Renderer {
   };
   std::vector<VehicleGpuLODs> vehGpu_;
   GpuMesh propGpu_[PROP_COUNT][LOD_COUNT];
+  GpuMesh airplaneGpu_[LOD_COUNT];
   std::vector<std::array<GpuMesh, LOD_COUNT>> landmarkGpu_;
   GpuMesh powerLinesGpu_;
   GpuMesh bridgesGpu_;
@@ -120,7 +121,7 @@ class Renderer {
   int uTexMvp_ = -1, uTexTex_ = -1, uTexCam_ = -1, uTexFog_ = -1, uTexFogColor_ = -1,
       uTexAlpha_ = -1, uTexDay_ = -1, uTexNight_ = -1, uTexLightVP_ = -1, uTexShadowTex_ = -1, uTexAsphalt_ = -1, uTexAsphaltNorm_ = -1;
   int uGroundMvp_ = -1, uGroundCam_ = -1, uGroundFog_ = -1, uGroundFogColor_ = -1, uGroundGrass_ = -1;
-  int uWaterMvp_ = -1, uWaterCam_ = -1, uWaterTime_ = -1, uWaterFog_ = -1, uWaterFogColor_ = -1;
+  int uWaterMvp_ = -1, uWaterCam_ = -1, uWaterTime_ = -1, uWaterFog_ = -1, uWaterFogColor_ = -1, uWaterPlayer_ = -1;
   int uHudMvp_ = -1, uHudClip_ = -1;
   int uSkySun_ = -1, uSkyAspect_ = -1, uSkyNight_ = -1;
 

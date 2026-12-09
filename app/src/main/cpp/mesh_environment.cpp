@@ -178,6 +178,74 @@ void buildShopSignLODs(LODGroup& grp) {
 
 }  // namespace
 
+
+void buildAirplaneLODs(LODGroup& group) {
+  group.name = "Airplane";
+  for (int l = 0; l < LOD_COUNT; l++) {
+    MeshBuilder mb(group.lods[l]);
+    int seg = (l == LOD0) ? 16 : (l == LOD1 ? 12 : 8);
+
+    // Main fuselage (white airliner body along +Z forward)
+    mb.setMaterial(mat::carPaint({0.94f, 0.95f, 0.97f}));
+    M4 rotFus = matMul(matTranslate(v3(0, 0, -6.5f)), matRotX(1.5707963f));
+    mb.addCylinder(v3(0, 0, 0), 1.45f, 1.45f, 13.5f, seg, true, true, &rotFus);
+    // Tapered nose cone & tail cone
+    M4 rotNose = matMul(matTranslate(v3(0, 0, 7.0f)), matRotX(1.5707963f));
+    mb.addCylinder(v3(0, 0, 0), 1.45f, 0.28f, 3.6f, seg, true, true, &rotNose);
+    M4 rotTail = matMul(matTranslate(v3(0, 0.20f, -10.8f)), matRotX(1.5707963f));
+    mb.addCylinder(v3(0, 0, 0), 0.35f, 1.45f, 4.4f, seg, true, true, &rotTail);
+
+    // Cambodian-inspired blue lower belly & red/gold cheatline
+    if (l <= LOD1) {
+      mb.setMaterial(mat::carPaint({0.08f, 0.24f, 0.56f}));
+      mb.addBox(v3(0, -1.05f, 0.2f), v3(2.20f, 0.85f, 13.0f));
+      mb.setMaterial(mat::carPaint({0.80f, 0.14f, 0.16f}));
+      mb.addBox(v3(0, 0.05f, 0.2f), v3(2.94f, 0.22f, 13.2f));
+    }
+
+    // Cockpit windshield
+    mb.setMaterial(mat::glass());
+    mb.addBeveledBox(v3(0, 0.72f, 8.1f), v3(1.55f, 0.58f, 1.45f), 0.08f);
+
+    // Swept main wings + upturned winglets
+    mb.setMaterial(mat::carPaint({0.86f, 0.88f, 0.91f}));
+    for (float sx : {-1.0f, 1.0f}) {
+      M4 wingX = matMul(matTranslate(v3(sx * 7.2f, -0.35f, -0.6f)),
+                        matMul(matRotY(sx * -0.34f), matRotZ(sx * 0.07f)));
+      mb.addBeveledBox(v3(0, 0, 0), v3(13.8f, 0.28f, 3.2f), 0.04f, &wingX);
+      if (l <= LOD1) {
+        // Winglet
+        M4 wletX = matMul(matTranslate(v3(sx * 13.8f, 0.65f, -2.9f)), matRotZ(sx * -0.25f));
+        mb.setMaterial(mat::carPaint({0.08f, 0.24f, 0.56f}));
+        mb.addBeveledBox(v3(0, 0, 0), v3(0.22f, 1.45f, 1.35f), 0.03f, &wletX);
+        // Under-wing turbofan engine
+        mb.setMaterial(mat::alloyRim());
+        M4 engX = matMul(matTranslate(v3(sx * 4.6f, -1.25f, 0.45f)), matRotX(1.5707963f));
+        mb.addCylinder(v3(0, 0, 0), 0.68f, 0.62f, 2.5f, seg, true, true, &engX);
+        mb.setMaterial(mat::darkTrim());
+        mb.addCylinder(v3(0, 0, 0.12f), 0.54f, 0.54f, 2.55f, seg, true, true, &engX);
+        // Wingtip navigation lights (red port, green starboard)
+        mb.setMaterial(sx < 0 ? mat::brakeLight() : mat::neonSign({0.14f, 0.96f, 0.28f}));
+        mb.addBox(v3(sx * 13.7f, 0.15f, -2.8f), v3(0.35f, 0.28f, 0.35f));
+        mb.setMaterial(mat::carPaint({0.86f, 0.88f, 0.91f}));
+      }
+    }
+
+    // Horizontal & Vertical Tail Stabilizers
+    for (float sx : {-1.0f, 1.0f}) {
+      M4 htailX = matMul(matTranslate(v3(sx * 2.6f, 0.35f, -9.8f)), matRotY(sx * -0.35f));
+      mb.addBeveledBox(v3(0, 0, 0), v3(4.6f, 0.20f, 1.75f), 0.03f, &htailX);
+    }
+    mb.setMaterial(mat::carPaint({0.08f, 0.24f, 0.56f}));
+    M4 vtailX = matMul(matTranslate(v3(0, 2.65f, -9.5f)), matRotX(-0.32f));
+    mb.addBeveledBox(v3(0, 0, 0), v3(0.28f, 3.9f, 2.5f), 0.04f, &vtailX);
+    mb.setMaterial(mat::gold());
+    mb.addBox(v3(0, 2.65f, -9.5f), v3(0.32f, 0.85f, 1.15f), &vtailX);
+
+    group.lods[l].computeBounds();
+  }
+}
+
 void EnvironmentMeshLibrary::buildAll() {
   buildTreeLODs(props_[PROP_TREE]);
   buildStreetLampLODs(props_[PROP_STREET_LAMP]);
@@ -188,6 +256,7 @@ void EnvironmentMeshLibrary::buildAll() {
   buildDrainCoverLODs(props_[PROP_DRAIN_COVER]);
   buildBenchLODs(props_[PROP_BENCH]);
   buildShopSignLODs(props_[PROP_SHOP_SIGN]);
+  buildAirplaneLODs(airplane_);
 }
 
 

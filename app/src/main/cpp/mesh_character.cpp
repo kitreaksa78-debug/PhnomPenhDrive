@@ -1,5 +1,6 @@
 #include "mesh_character.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace pp {
@@ -9,7 +10,102 @@ M4 rotXYZ(V3 e) {
   return matMul(matRotY(e.y), matMul(matRotX(e.x), matRotZ(e.z)));
 }
 
+// Sentinel roughness tags so emitPosedMesh can recolor skin/shirt/pants/shoes per variant in O(V).
+constexpr float kTagSkin   = 0.561f;
+constexpr float kTagShirt  = 0.861f;
+constexpr float kTagJacket = 0.781f;
+constexpr float kTagPants  = 0.881f;
+constexpr float kTagShoe   = 0.581f;
+constexpr float kTagHair   = 0.741f;
+
+bool approxTag(float r, float tag) {
+  return std::fabs(r - tag) < 0.002f;
+}
+
+void appendRecolored(MeshData& out, const MeshData& src, const M4& xform,
+                     const HumanVariant& v, bool recolorHair = false) {
+  if (src.empty()) return;
+  const uint32_t base = static_cast<uint32_t>(out.vertices.size());
+  out.vertices.reserve(out.vertices.size() + src.vertices.size());
+  for (const VertexPBR& sv : src.vertices) {
+    VertexPBR dv = sv;
+    V3 p = matTransformPoint(xform, v3(sv.px, sv.py, sv.pz));
+    V3 n = matTransformDir(xform, v3(sv.nx, sv.ny, sv.nz));
+    dv.px = p.x; dv.py = p.y; dv.pz = p.z;
+    dv.nx = n.x; dv.ny = n.y; dv.nz = n.z;
+    if (approxTag(sv.rough, kTagSkin)) {
+      dv.r = v.skinColor.x; dv.g = v.skinColor.y; dv.b = v.skinColor.z;
+    } else if (approxTag(sv.rough, kTagShirt)) {
+      dv.r = v.shirtColor.x; dv.g = v.shirtColor.y; dv.b = v.shirtColor.z;
+    } else if (approxTag(sv.rough, kTagJacket)) {
+      dv.r = v.jacketColor.x; dv.g = v.jacketColor.y; dv.b = v.jacketColor.z;
+    } else if (approxTag(sv.rough, kTagPants)) {
+      dv.r = v.pantsColor.x; dv.g = v.pantsColor.y; dv.b = v.pantsColor.z;
+    } else if (approxTag(sv.rough, kTagShoe)) {
+      dv.r = v.shoeColor.x; dv.g = v.shoeColor.y; dv.b = v.shoeColor.z;
+    } else if (recolorHair && approxTag(sv.rough, kTagHair)) {
+      dv.r = v.hairColor.x; dv.g = v.hairColor.y; dv.b = v.hairColor.z;
+    }
+    out.vertices.push_back(dv);
+  }
+  out.indices.reserve(out.indices.size() + src.indices.size());
+  for (uint32_t idx : src.indices) {
+    out.indices.push_back(base + idx);
+  }
+}
+
 }  // namespace
+
+HumanVariant getHumanVariant(int variantId) {
+  int id = ((variantId % 100) + 100) % 100;
+
+  static const V3 kSkins[6] = {
+      {0.78f, 0.60f, 0.46f}, {0.72f, 0.53f, 0.39f}, {0.64f, 0.46f, 0.33f},
+      {0.84f, 0.68f, 0.56f}, {0.52f, 0.36f, 0.25f}, {0.42f, 0.28f, 0.20f},
+  };
+  static const V3 kHairs[7] = {
+      {0.07f, 0.06f, 0.06f}, {0.14f, 0.10f, 0.08f}, {0.24f, 0.16f, 0.10f},
+      {0.46f, 0.34f, 0.18f}, {0.35f, 0.35f, 0.36f}, {0.10f, 0.10f, 0.12f},
+      {0.28f, 0.12f, 0.09f},
+  };
+  static const V3 kShirts[16] = {
+      {0.88f, 0.88f, 0.90f}, {0.16f, 0.32f, 0.62f}, {0.74f, 0.16f, 0.16f},
+      {0.18f, 0.44f, 0.28f}, {0.86f, 0.64f, 0.14f}, {0.14f, 0.15f, 0.18f},
+      {0.52f, 0.22f, 0.44f}, {0.20f, 0.52f, 0.58f}, {0.82f, 0.40f, 0.18f},
+      {0.44f, 0.48f, 0.34f}, {0.68f, 0.26f, 0.32f}, {0.28f, 0.34f, 0.46f},
+      {0.78f, 0.72f, 0.56f}, {0.12f, 0.24f, 0.36f}, {0.56f, 0.30f, 0.20f},
+      {0.34f, 0.22f, 0.48f},
+  };
+  static const V3 kJackets[8] = {
+      {0.07f, 0.07f, 0.09f}, {0.16f, 0.20f, 0.28f}, {0.26f, 0.18f, 0.12f},
+      {0.14f, 0.26f, 0.18f}, {0.42f, 0.12f, 0.12f}, {0.24f, 0.25f, 0.27f},
+      {0.32f, 0.28f, 0.20f}, {0.12f, 0.18f, 0.32f},
+  };
+  static const V3 kPants[10] = {
+      {0.14f, 0.20f, 0.34f}, {0.10f, 0.11f, 0.13f}, {0.28f, 0.26f, 0.24f},
+      {0.42f, 0.36f, 0.26f}, {0.20f, 0.28f, 0.44f}, {0.22f, 0.24f, 0.20f},
+      {0.16f, 0.14f, 0.14f}, {0.32f, 0.24f, 0.18f}, {0.24f, 0.30f, 0.34f},
+      {0.48f, 0.46f, 0.42f},
+  };
+  static const V3 kShoes[5] = {
+      {0.10f, 0.10f, 0.11f}, {0.82f, 0.82f, 0.84f}, {0.32f, 0.20f, 0.12f},
+      {0.16f, 0.24f, 0.42f}, {0.58f, 0.16f, 0.16f},
+  };
+
+  HumanVariant v;
+  v.heightScale = 0.91f + ((id * 17) % 19) * 0.01f;  // 0.91 .. 1.09 m multiplier
+  v.widthScale  = 0.88f + ((id * 23) % 15) * 0.018f; // 0.88 .. 1.13 build width
+  v.hairStyle   = (id * 7 + id / 10) % CharacterRig::kHairStyles;
+  v.topStyle    = (id * 3 + id / 7) % CharacterRig::kTopStyles;
+  v.hasGlasses  = ((id * 11) % 5) == 0;
+  v.skinColor   = kSkins[(id * 5) % 6];
+  v.hairColor   = kHairs[(id * 3) % 7];
+  v.shirtColor  = kShirts[(id * 13) % 16];
+  v.jacketColor = (v.topStyle == 0 || v.topStyle == 1) ? v.shirtColor : kJackets[(id * 9) % 8];
+  v.pantsColor  = kPants[(id * 7) % 10];
+  v.shoeColor   = kShoes[(id * 11) % 5];
+  return v;
+}
 
 void CharacterRig::build() {
   // 17-bone human skeleton (~1.76 m total standing height, pelvis at y = 0.94 m)
@@ -35,64 +131,40 @@ void CharacterRig::build() {
   bones[BONE_R_SHIN]      = {BONE_R_THIGH, {0.0f, -0.43f, 0.0f}};
   bones[BONE_R_FOOT]      = {BONE_R_SHIN,  {0.0f, -0.42f, 0.0f}};
 
-  const PbrMat skinM = mat::skin({0.74f, 0.56f, 0.42f});
-  const PbrMat hairM = mat::fabric({0.09f, 0.08f, 0.07f});
-  const PbrMat eyeM  = mat::darkTrim();
-  const PbrMat shirtM = mat::fabric({0.20f, 0.34f, 0.24f});
-  const PbrMat jacketM = mat::fabric({0.05f, 0.05f, 0.06f});  // black leather jacket, like the reference
-  const PbrMat pantsM = mat::fabric({0.18f, 0.24f, 0.34f});
-  const PbrMat shoeM  = mat::darkTrim();
+  const PbrMat skinM   = {{0.74f, 0.56f, 0.42f}, kTagSkin,   0.0f, 0.96f, 0.0f};
+  const PbrMat hairM   = {{0.09f, 0.08f, 0.07f}, kTagHair,   0.0f, 0.92f, 0.0f};
+  const PbrMat eyeM    = {{0.09f, 0.09f, 0.10f}, 0.52f,      0.05f, 0.92f, 0.0f};
+  const PbrMat shirtM  = {{0.20f, 0.34f, 0.24f}, kTagShirt,  0.0f, 0.92f, 0.0f};
+  const PbrMat jacketM = {{0.05f, 0.05f, 0.06f}, kTagJacket, 0.0f, 0.92f, 0.0f};
+  const PbrMat pantsM  = {{0.18f, 0.24f, 0.34f}, kTagPants,  0.0f, 0.92f, 0.0f};
+  const PbrMat shoeM   = {{0.10f, 0.11f, 0.12f}, kTagShoe,   0.08f, 0.92f, 0.0f};
 
   for (int l = 0; l < LOD_COUNT; l++) {
     int seg = (l == LOD0) ? 10 : (l == LOD1 ? 8 : (l == LOD2 ? 6 : 4));
     int sphS = (l == LOD0) ? 10 : (l == LOD1 ? 8 : 5);
 
-    // Pelvis (denim hips)
+    // Pelvis
     {
       MeshBuilder mb(boneMeshes[BONE_PELVIS].lods[l]);
       mb.setMaterial(pantsM);
       mb.addBeveledBox(v3(0, 0.02f, 0), v3(0.32f, 0.18f, 0.21f), l <= LOD1 ? 0.03f : 0.0f);
     }
 
-    // Spine (lower torso / shirt)
+    // Spine (shirt waist)
     {
       MeshBuilder mb(boneMeshes[BONE_SPINE].lods[l]);
       mb.setMaterial(shirtM);
       mb.addBeveledBox(v3(0, 0.10f, 0), v3(0.31f, 0.22f, 0.20f), l <= LOD1 ? 0.025f : 0.0f);
     }
 
-    // Chest (jacket & shoulders)
+    // Chest (jacket/outerwear layer + shirt center)
     {
       MeshBuilder mb(boneMeshes[BONE_CHEST].lods[l]);
       mb.setMaterial(jacketM);
       mb.addBeveledBox(v3(0, 0.12f, 0), v3(0.38f, 0.26f, 0.23f), l <= LOD1 ? 0.035f : 0.0f);
       if (l <= LOD1) {
-        // Open jacket lapels revealing shirt
         mb.setMaterial(shirtM);
         mb.addBox(v3(0, 0.12f, 0.105f), v3(0.12f, 0.24f, 0.03f));
-        // Front chest flag: red / blue / red bands with a white temple block
-        {
-          const float fz = 0.118f, fx = -0.095f;
-          mb.setMaterial(mat::fabric({0.82f, 0.12f, 0.14f}));
-          mb.addBox(v3(fx, 0.165f, fz), v3(0.13f, 0.035f, 0.012f));  // top red
-          mb.addBox(v3(fx, 0.125f, fz), v3(0.13f, 0.035f, 0.012f));  // bottom red
-          mb.setMaterial(mat::fabric({0.06f, 0.24f, 0.68f}));
-          mb.addBox(v3(fx, 0.145f, fz), v3(0.13f, 0.045f, 0.012f));  // blue middle
-          mb.setMaterial(mat::concrete({0.95f, 0.95f, 0.95f}));
-          mb.addBox(v3(fx, 0.145f, fz + 0.002f), v3(0.05f, 0.04f, 0.012f));  // white temple
-        }
-        // Back Cambodian flag patch (blue-red-blue horizontal bands + white 3-tower Angkor Wat)
-        const float bz = -0.118f;
-        mb.setMaterial(mat::fabric({0.04f, 0.20f, 0.64f}));
-        mb.addBox(v3(0, 0.175f, bz), v3(0.16f, 0.026f, 0.012f));  // top blue
-        mb.addBox(v3(0, 0.085f, bz), v3(0.16f, 0.026f, 0.012f));  // bottom blue
-        mb.setMaterial(mat::fabric({0.84f, 0.10f, 0.14f}));
-        mb.addBox(v3(0, 0.130f, bz), v3(0.16f, 0.064f, 0.012f));  // center red
-        mb.setMaterial(mat::concrete({0.96f, 0.96f, 0.98f}));
-        mb.addBox(v3(0, 0.125f, bz - 0.004f), v3(0.068f, 0.024f, 0.008f));  // Angkor base
-        mb.addBox(v3(0, 0.144f, bz - 0.004f), v3(0.016f, 0.020f, 0.008f));  // center tower
-        mb.addBox(v3(-0.022f, 0.139f, bz - 0.004f), v3(0.012f, 0.014f, 0.008f));
-        mb.addBox(v3(0.022f, 0.139f, bz - 0.004f), v3(0.012f, 0.014f, 0.008f));
       }
     }
 
@@ -103,80 +175,65 @@ void CharacterRig::build() {
       mb.addCylinder(v3(0, 0, 0), 0.056f, 0.052f, 0.09f, seg);
     }
 
-    // Head + facial features (cranium, jaw, nose bridge, brow, ears, hair)
+    // Head + facial features (cranium, jaw, nose, eyes, brow, ears)
     {
       MeshBuilder mb(boneMeshes[BONE_HEAD].lods[l]);
       mb.setMaterial(skinM);
       mb.addEllipsoid(v3(0, 0.11f, 0.01f), v3(0.095f, 0.118f, 0.108f), sphS, sphS);
       if (l <= LOD1) {
-        // Jawline & nose
         mb.addBeveledBox(v3(0, 0.04f, 0.045f), v3(0.11f, 0.07f, 0.08f), 0.02f);
         mb.addBox(v3(0, 0.10f, 0.115f), v3(0.024f, 0.048f, 0.035f));
-        // Eyes
         mb.setMaterial(eyeM);
         mb.addBox(v3(-0.035f, 0.125f, 0.105f), v3(0.022f, 0.014f, 0.015f));
         mb.addBox(v3(0.035f, 0.125f, 0.105f), v3(0.022f, 0.014f, 0.015f));
-        // Ears
         mb.setMaterial(skinM);
-        mb.addBox(v3(-0.098f, 0.105f, 0.0f), v3(0.018f, 0.045f, 0.025f));
-        mb.addBox(v3(0.098f, 0.105f, 0.0f), v3(0.018f, 0.045f, 0.025f));
-      }
-      // Hair cap
-      mb.setMaterial(hairM);
-      mb.addEllipsoid(v3(0, 0.158f, -0.006f), v3(0.097f, 0.072f, 0.104f), sphS, sphS);
-    }
-
-    // Arms & hands (Left & Right)
-    for (int side = 0; side < 2; side++) {
-      int uArm = (side == 0) ? BONE_L_UPPER_ARM : BONE_R_UPPER_ARM;
-      int fArm = (side == 0) ? BONE_L_FOREARM : BONE_R_FOREARM;
-      int hand = (side == 0) ? BONE_L_HAND : BONE_R_HAND;
-      float sx = (side == 0) ? -1.0f : 1.0f;
-
-      {
-        MeshBuilder mb(boneMeshes[uArm].lods[l]);
-        mb.setMaterial(jacketM);
-        mb.addCylinder(v3(0, -0.28f, 0), 0.052f, 0.064f, 0.29f, seg);
-      }
-      {
-        MeshBuilder mb(boneMeshes[fArm].lods[l]);
-        mb.setMaterial(jacketM);
-        mb.addCylinder(v3(0, -0.25f, 0), 0.042f, 0.052f, 0.25f, seg);
-      }
-      {
-        MeshBuilder mb(boneMeshes[hand].lods[l]);
-        mb.setMaterial(skinM);
-        // Palm
-        mb.addBeveledBox(v3(0, -0.055f, 0), v3(0.045f, 0.095f, 0.075f), 0.012f);
-        if (l == LOD0) {
-          // Thumb & fingers block
-          mb.addBox(v3(-sx * 0.020f, -0.045f, 0.045f), v3(0.022f, 0.045f, 0.022f));
-          mb.addBox(v3(0, -0.115f, 0.0f), v3(0.036f, 0.055f, 0.068f));
-        }
+        mb.addBox(v3(-0.098f, 0.11f, 0.01f), v3(0.020f, 0.048f, 0.035f));
+        mb.addBox(v3(0.098f, 0.11f, 0.01f), v3(0.020f, 0.048f, 0.035f));
       }
     }
 
-    // Legs & feet (Left & Right)
+    // Arms
     for (int side = 0; side < 2; side++) {
-      int thigh = (side == 0) ? BONE_L_THIGH : BONE_R_THIGH;
-      int shin  = (side == 0) ? BONE_L_SHIN  : BONE_R_SHIN;
-      int foot  = (side == 0) ? BONE_L_FOOT  : BONE_R_FOOT;
+      BoneId up  = (side == 0) ? BONE_L_UPPER_ARM : BONE_R_UPPER_ARM;
+      BoneId fo  = (side == 0) ? BONE_L_FOREARM   : BONE_R_FOREARM;
+      BoneId ha  = (side == 0) ? BONE_L_HAND      : BONE_R_HAND;
+      {
+        MeshBuilder mb(boneMeshes[up].lods[l]);
+        mb.setMaterial(jacketM);
+        mb.addCylinder(v3(0, -0.28f, 0), 0.052f, 0.064f, 0.28f, seg);
+      }
+      {
+        MeshBuilder mb(boneMeshes[fo].lods[l]);
+        mb.setMaterial(skinM);
+        mb.addCylinder(v3(0, -0.25f, 0), 0.040f, 0.050f, 0.25f, seg);
+      }
+      {
+        MeshBuilder mb(boneMeshes[ha].lods[l]);
+        mb.setMaterial(skinM);
+        mb.addBeveledBox(v3(0, -0.055f, 0.01f), v3(0.055f, 0.11f, 0.080f),
+                         l <= LOD1 ? 0.015f : 0.0f);
+      }
+    }
 
+    // Legs & Shoes
+    for (int side = 0; side < 2; side++) {
+      BoneId th = (side == 0) ? BONE_L_THIGH : BONE_R_THIGH;
+      BoneId sh = (side == 0) ? BONE_L_SHIN  : BONE_R_SHIN;
+      BoneId ft = (side == 0) ? BONE_L_FOOT  : BONE_R_FOOT;
       {
-        MeshBuilder mb(boneMeshes[thigh].lods[l]);
+        MeshBuilder mb(boneMeshes[th].lods[l]);
         mb.setMaterial(pantsM);
-        mb.addCylinder(v3(0, -0.43f, 0), 0.072f, 0.092f, 0.44f, seg);
+        mb.addCylinder(v3(0, -0.43f, 0), 0.070f, 0.090f, 0.43f, seg);
       }
       {
-        MeshBuilder mb(boneMeshes[shin].lods[l]);
+        MeshBuilder mb(boneMeshes[sh].lods[l]);
         mb.setMaterial(pantsM);
-        mb.addCylinder(v3(0, -0.42f, 0), 0.054f, 0.072f, 0.42f, seg);
+        mb.addCylinder(v3(0, -0.42f, 0), 0.050f, 0.070f, 0.42f, seg);
       }
       {
-        MeshBuilder mb(boneMeshes[foot].lods[l]);
+        MeshBuilder mb(boneMeshes[ft].lods[l]);
         mb.setMaterial(shoeM);
-        // Sneaker upper + crisp white rubber sole
-        mb.addBeveledBox(v3(0, -0.028f, 0.055f), v3(0.095f, 0.056f, 0.23f),
+        mb.addBeveledBox(v3(0, -0.035f, 0.055f), v3(0.095f, 0.070f, 0.23f),
                          l <= LOD1 ? 0.016f : 0.0f);
         if (l <= LOD1) {
           mb.setMaterial(mat::concrete({0.92f, 0.92f, 0.94f}));
@@ -184,18 +241,131 @@ void CharacterRig::build() {
         }
       }
     }
+
+    // 10 Modular Hairstyles / Headgear (bound in BONE_HEAD space)
+    for (int h = 0; h < kHairStyles; h++) {
+      MeshBuilder mb(hairMeshes[h].lods[l]);
+      mb.setMaterial(hairM);
+      switch (h) {
+        case 0:  // Short fade
+          mb.addEllipsoid(v3(0, 0.165f, -0.005f), v3(0.098f, 0.068f, 0.106f), sphS, sphS);
+          break;
+        case 1:  // Side-parted swept hair
+          mb.addEllipsoid(v3(0.01f, 0.175f, 0.005f), v3(0.104f, 0.072f, 0.112f), sphS, sphS);
+          mb.addBeveledBox(v3(-0.04f, 0.195f, 0.05f), v3(0.12f, 0.04f, 0.08f), 0.012f);
+          break;
+        case 2:  // Bob cut
+          mb.addEllipsoid(v3(0, 0.155f, -0.01f), v3(0.108f, 0.085f, 0.115f), sphS, sphS);
+          mb.addBeveledBox(v3(-0.085f, 0.08f, -0.01f), v3(0.04f, 0.13f, 0.11f), 0.01f);
+          mb.addBeveledBox(v3(0.085f, 0.08f, -0.01f), v3(0.04f, 0.13f, 0.11f), 0.01f);
+          mb.addBeveledBox(v3(0, 0.07f, -0.08f), v3(0.18f, 0.14f, 0.05f), 0.01f);
+          break;
+        case 3:  // Long flowing hair
+          mb.addEllipsoid(v3(0, 0.16f, -0.01f), v3(0.108f, 0.082f, 0.115f), sphS, sphS);
+          mb.addBeveledBox(v3(0, -0.02f, -0.085f), v3(0.19f, 0.28f, 0.06f), 0.015f);
+          break;
+        case 4:  // High ponytail / bun
+          mb.addEllipsoid(v3(0, 0.165f, -0.005f), v3(0.10f, 0.068f, 0.108f), sphS, sphS);
+          mb.addEllipsoid(v3(0, 0.19f, -0.12f), v3(0.055f, 0.055f, 0.065f), sphS, sphS);
+          break;
+        case 5:  // Spiky modern hair
+          mb.addEllipsoid(v3(0, 0.165f, -0.005f), v3(0.10f, 0.065f, 0.108f), sphS, sphS);
+          if (l <= LOD1) {
+            for (int k = -1; k <= 1; k++) {
+              mb.addBox(v3(k * 0.04f, 0.22f, 0.02f - std::abs(k) * 0.02f), v3(0.032f, 0.055f, 0.04f));
+            }
+          }
+          break;
+        case 6:  // Curly voluminous hair
+          mb.addEllipsoid(v3(0, 0.17f, -0.01f), v3(0.125f, 0.098f, 0.125f), sphS, sphS);
+          break;
+        case 7:  // Baseball cap
+          mb.setMaterial(mat::fabric({0.14f, 0.28f, 0.56f}));
+          mb.addEllipsoid(v3(0, 0.165f, 0.0f), v3(0.106f, 0.072f, 0.112f), sphS, sphS);
+          mb.addBox(v3(0, 0.14f, 0.115f), v3(0.16f, 0.016f, 0.11f));
+          break;
+        case 8:  // Wide sunhat / Khmer farmer hat
+          mb.setMaterial(mat::fabric({0.78f, 0.68f, 0.44f}));
+          mb.addCylinder(v3(0, 0.16f, 0), 0.22f, 0.19f, 0.022f, seg);
+          mb.addCylinder(v3(0, 0.18f, 0), 0.11f, 0.08f, 0.075f, seg);
+          break;
+        case 9:  // Moto helmet with dark glossy visor
+        default:
+          mb.setMaterial(mat::carPaint({0.82f, 0.18f, 0.14f}));
+          mb.addEllipsoid(v3(0, 0.12f, 0.0f), v3(0.125f, 0.135f, 0.135f), sphS, sphS);
+          mb.setMaterial(mat::glass());
+          mb.addBox(v3(0, 0.115f, 0.118f), v3(0.16f, 0.068f, 0.035f));
+          break;
+      }
+    }
+
+    // 5 Torso / Accessory overlays (bound in BONE_CHEST space)
+    for (int t = 0; t < kTopStyles; t++) {
+      MeshBuilder mb(topExtraMeshes[t].lods[l]);
+      switch (t) {
+        case 0:  // Clean T-shirt (no extra bulk)
+          break;
+        case 1:  // Collared shirt / tie accent
+          if (l <= LOD1) {
+            mb.setMaterial(mat::concrete({0.92f, 0.92f, 0.94f}));
+            mb.addBox(v3(-0.04f, 0.24f, 0.08f), v3(0.055f, 0.035f, 0.06f));
+            mb.addBox(v3(0.04f, 0.24f, 0.08f), v3(0.055f, 0.035f, 0.06f));
+          }
+          break;
+        case 2:  // Open jacket with Cambodian crest badge
+          if (l <= LOD1) {
+            mb.setMaterial(mat::fabric({0.82f, 0.12f, 0.14f}));
+            mb.addBox(v3(-0.095f, 0.155f, 0.118f), v3(0.08f, 0.045f, 0.012f));
+            mb.setMaterial(mat::fabric({0.06f, 0.24f, 0.68f}));
+            mb.addBox(v3(-0.095f, 0.155f, 0.121f), v3(0.08f, 0.022f, 0.010f));
+          }
+          break;
+        case 3:  // Hoodie with folded back hood
+          mb.setMaterial(jacketM);
+          mb.addBeveledBox(v3(0, 0.245f, -0.095f), v3(0.22f, 0.09f, 0.10f), 0.02f);
+          break;
+        case 4:  // Commuter / Student Backpack
+        default:
+          mb.setMaterial(mat::fabric({0.18f, 0.22f, 0.28f}));
+          mb.addBeveledBox(v3(0, 0.09f, -0.17f), v3(0.28f, 0.34f, 0.14f), 0.03f);
+          mb.setMaterial(mat::darkTrim());
+          mb.addBox(v3(-0.11f, 0.12f, 0.115f), v3(0.035f, 0.24f, 0.02f));
+          mb.addBox(v3(0.11f, 0.12f, 0.115f), v3(0.035f, 0.24f, 0.02f));
+          break;
+      }
+    }
+
+    // Sunglasses / Glasses (BONE_HEAD space)
+    {
+      MeshBuilder mb(glassesMesh.lods[l]);
+      if (l <= LOD1) {
+        mb.setMaterial(mat::darkTrim());
+        mb.addBox(v3(-0.038f, 0.125f, 0.118f), v3(0.052f, 0.026f, 0.014f));
+        mb.addBox(v3(0.038f, 0.125f, 0.118f), v3(0.052f, 0.026f, 0.014f));
+        mb.addBox(v3(0.0f, 0.130f, 0.118f), v3(0.032f, 0.008f, 0.012f));
+      }
+    }
   }
 
   for (int b = 0; b < BONE_COUNT; b++) {
     boneMeshes[b].name = "char_bone";
-    for (int l = 0; l < LOD_COUNT; l++) {
-      boneMeshes[b].lods[l].computeBounds();
-    }
+    for (int l = 0; l < LOD_COUNT; l++) boneMeshes[b].lods[l].computeBounds();
   }
+  for (int h = 0; h < kHairStyles; h++) {
+    hairMeshes[h].name = "char_hair";
+    for (int l = 0; l < LOD_COUNT; l++) hairMeshes[h].lods[l].computeBounds();
+  }
+  for (int t = 0; t < kTopStyles; t++) {
+    topExtraMeshes[t].name = "char_top";
+    for (int l = 0; l < LOD_COUNT; l++) topExtraMeshes[t].lods[l].computeBounds();
+  }
+  glassesMesh.name = "char_glasses";
+  for (int l = 0; l < LOD_COUNT; l++) glassesMesh.lods[l].computeBounds();
 }
 
 void CharacterRig::evaluatePose(CharAnimState state, float phase, const M4& rootTransform,
-                                std::array<M4, BONE_COUNT>& outWorldMats) const {
+                                std::array<M4, BONE_COUNT>& outWorldMats,
+                                float heightScale, float widthScale) const {
   std::array<BonePose, BONE_COUNT> poses{};
   V3 pelvisOffset = {0, 0, 0};
 
@@ -259,12 +429,8 @@ void CharacterRig::evaluatePose(CharAnimState state, float phase, const M4& root
       poses[BONE_HEAD].rotEuler.x = -0.85f;
       poses[BONE_L_THIGH].rotEuler.x = s * 0.45f;
       poses[BONE_R_THIGH].rotEuler.x = -s * 0.45f;
-      poses[BONE_L_SHIN].rotEuler.x = 0.25f + std::max(0.0f, -s) * 0.35f;
-      poses[BONE_R_SHIN].rotEuler.x = 0.25f + std::max(0.0f, s) * 0.35f;
-      poses[BONE_L_UPPER_ARM].rotEuler = {-2.2f + c * 0.8f, 0.0f, -0.35f - s * 0.25f};
-      poses[BONE_R_UPPER_ARM].rotEuler = {-2.2f - c * 0.8f, 0.0f, 0.35f + s * 0.25f};
-      poses[BONE_L_FOREARM].rotEuler.x = -0.45f;
-      poses[BONE_R_FOREARM].rotEuler.x = -0.45f;
+      poses[BONE_L_UPPER_ARM].rotEuler = {-1.4f + s * 0.7f, 0, -0.4f};
+      poses[BONE_R_UPPER_ARM].rotEuler = {-1.4f - s * 0.7f, 0, 0.4f};
       break;
     }
     case ANIM_IDLE:
@@ -276,37 +442,34 @@ void CharacterRig::evaluatePose(CharAnimState state, float phase, const M4& root
     }
   }
 
-  for (int i = 0; i < BONE_COUNT; i++) {
-    V3 off = bones[i].restOffset;
-    if (i == BONE_PELVIS) off += pelvisOffset;
-    M4 local = matMul(matTranslate(off), rotXYZ(poses[i].rotEuler));
-    if (bones[i].parent < 0) {
-      outWorldMats[i] = matMul(rootTransform, local);
+  M4 scaledRoot = matMul(rootTransform, matScale(v3(widthScale, heightScale, widthScale)));
+  for (int b = 0; b < BONE_COUNT; b++) {
+    V3 off = bones[b].restOffset;
+    if (b == BONE_PELVIS) off = off + pelvisOffset;
+    M4 local = matMul(matTranslate(off), rotXYZ(poses[b].rotEuler));
+    if (bones[b].parent < 0) {
+      outWorldMats[b] = matMul(scaledRoot, local);
     } else {
-      outWorldMats[i] = matMul(outWorldMats[bones[i].parent], local);
+      outWorldMats[b] = matMul(outWorldMats[bones[b].parent], local);
     }
   }
 }
 
 void CharacterRig::emitPosedMesh(MeshData& out, int lod, CharAnimState state, float phase,
-                                 const M4& rootTransform, V3 shirtColor, V3 pantsColor) const {
-  int l = std::max(0, std::min(lod, LOD_COUNT - 1));
-  std::array<M4, BONE_COUNT> worldMats;
-  evaluatePose(state, phase, rootTransform, worldMats);
+                                 const M4& rootTransform, int variantId) const {
+  int l = std::max(0, std::min(lod, static_cast<int>(LOD_COUNT) - 1));
+  const HumanVariant v = getHumanVariant(variantId);
 
-  PbrMat shirtM = mat::fabric(shirtColor);
-  PbrMat pantsM = mat::fabric(pantsColor);
+  std::array<M4, BONE_COUNT> worldMats;
+  evaluatePose(state, phase, rootTransform, worldMats, v.heightScale, v.widthScale);
 
   for (int b = 0; b < BONE_COUNT; b++) {
-    const PbrMat* ov = nullptr;
-    if (b == BONE_SPINE || b == BONE_CHEST || b == BONE_L_UPPER_ARM ||
-        b == BONE_L_FOREARM || b == BONE_R_UPPER_ARM || b == BONE_R_FOREARM) {
-      ov = &shirtM;
-    } else if (b == BONE_PELVIS || b == BONE_L_THIGH || b == BONE_L_SHIN ||
-               b == BONE_R_THIGH || b == BONE_R_SHIN) {
-      ov = &pantsM;
-    }
-    out.appendTransformed(boneMeshes[b].lods[l], worldMats[b], ov);
+    appendRecolored(out, boneMeshes[b].lods[l], worldMats[b], v, false);
+  }
+  appendRecolored(out, hairMeshes[v.hairStyle].lods[l], worldMats[BONE_HEAD], v, true);
+  appendRecolored(out, topExtraMeshes[v.topStyle].lods[l], worldMats[BONE_CHEST], v, false);
+  if (v.hasGlasses && v.hairStyle != 9) {
+    appendRecolored(out, glassesMesh.lods[l], worldMats[BONE_HEAD], v, false);
   }
 }
 

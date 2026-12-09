@@ -18,8 +18,8 @@ namespace {
 
 const V3 kSun = {0.44f, 0.62f, 0.35f};
 const V3 kFogColor = {0.70f, 0.78f, 0.88f};
-const float kFogDensity = 0.0011f;
-const float kViewDistance = 430.0f;
+const float kFogDensity = 0.00078f;
+const float kViewDistance = 620.0f;
 
 // ------------------------------------------------------------- shaders ----
 
@@ -181,34 +181,107 @@ const char* kWaterFS = R"GLSL(#version 300 es
 precision highp float;
 in vec3 vWorld;
 uniform vec3 uCam; uniform vec3 uFogColor; uniform float uFog; uniform float uTime;
+uniform vec4 uPlayer; // (px, pz, speed, swimming)
 out vec4 o;
-// slope of one travelling wave: direction, frequency, height, speed
-vec2 slope(vec2 p, vec2 dir, float f, float h, float sp) {
-  vec2 d = normalize(dir);
-  return d * (cos(dot(p, d) * f + uTime * sp) * f * h);
+
+float wHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float wNoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(wHash(i), wHash(i + vec2(1.0, 0.0)), u.x),
+             mix(wHash(i + vec2(0.0, 1.0)), wHash(i + vec2(1.0, 1.0)), u.x), u.y);
 }
+float wFbm(vec2 p) {
+  float v = 0.0, a = 0.5;
+  for (int i = 0; i < 4; i++) { v += a * wNoise(p); p *= 2.03; a *= 0.5; }
+  return v;
+}
+
+// Travelling wave slope + height contribution
+vec3 wave(vec2 p, vec2 dir, float f, float h, float sp) {
+  vec2 d = normalize(dir);
+  float ph = dot(p, d) * f + uTime * sp;
+  return vec3(d * (cos(ph) * f * h), sin(ph) * h);
+}
+
 void main() {
   vec2 p = vWorld.xz;
-  float d = length(uCam - vWorld);
-  vec2 g = slope(p, vec2(1.0, 0.3), 0.45, 0.10, 0.9)
-         + slope(p, vec2(-0.4, 1.0), 0.90, 0.045, 1.3);
-  // fine ripples fade with distance to avoid shimmer
-  g += (slope(p, vec2(0.7, -0.8), 2.3, 0.016, 2.1)
-      + slope(p, vec2(-1.0, -0.2), 4.7, 0.006, 3.0)) * exp(-d * 0.02);
+  float dist = length(uCam - vWorld);
+
+  // 6-octave Gerstner-style river swells + cross-chop
+  vec3 w = wave(p, vec2( 0.92,  0.38), 0.28, 0.14, 1.10)
+         + wave(p, vec2(-0.45,  0.89), 0.56, 0.075, 1.45)
+         + wave(p, vec2( 0.72, -0.69), 1.15, 0.036, 1.95)
+         + wave(p, vec2(-0.88, -0.47), 2.10, 0.018, 2.55);
+
+  // Micro capillary ripples (fade cleanly with distance)
+  float microFade = exp(-dist * 0.014);
+  vec2 microN = vec2(
+    wFbm(p * 1.15 + vec2(uTime * 0.35, -uTime * 0.22)) - 0.5,
+    wFbm(p * 1.25 + vec2(-uTime * 0.28, uTime * 0.31) + 7.3) - 0.5
+  ) * 0.28 * microFade;
+
+  vec2 g = w.xy + microN;
+
+  // Interactive player/vehicle water physics: concentric ripples + frothy foam wake
+  vec2 dp = p - uPlayer.xy;
+  float rDist = length(dp);
+  float foam = 0.0;
+  if (rDist < 28.0 && (uPlayer.w > 0.5 || rDist < 12.0)) {
+    float spd = clamp(abs(uPlayer.z) * 0.18 + uPlayer.w * 0.65, 0.15, 1.8);
+    float ringEnv = exp(-rDist * 0.16) * spd;
+    float ringWave = sin(rDist * 2.8 - uTime * 7.5);
+    vec2 rDir = (rDist > 0.05) ? (dp / rDist) : vec2(0.0, 1.0);
+    g += rDir * ringWave * 0.34 * ringEnv;
+    // White wake & splash foam around player/vehicle in water
+    float froth = wNoise(p * 2.4 + vec2(uTime * 0.9, -uTime * 0.7));
+    foam += smoothstep(0.35, 0.85, (1.0 - smoothstep(0.5, 5.5 + spd * 2.5, rDist)) + froth * 0.35) * clamp(spd, 0.3, 1.0);
+  }
+
+  // Subtle whitecap foam on wave crests
+  float crestNoise = wNoise(p * 0.85 - vec2(uTime * 0.25, uTime * 0.18));
+  foam += smoothstep(0.14, 0.24, w.z) * smoothstep(0.48, 0.78, crestNoise) * 0.38;
+  foam = clamp(foam, 0.0, 0.95);
+
   vec3 N = normalize(vec3(-g.x, 1.0, -g.y));
   vec3 V = normalize(uCam - vWorld);
   vec3 R = reflect(-V, N);
-  float F = 0.02 + 0.98 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
-  float day = clamp(dot(uFogColor, vec3(0.333)) * 1.6, 0.08, 1.0);
-  vec3 sky = mix(uFogColor, vec3(0.16, 0.32, 0.62) * day, clamp(R.y * 1.6, 0.0, 1.0));
-  vec3 body = vec3(0.09, 0.11, 0.07) * day;  // silty river colour
-  vec3 col = mix(body, sky, F);
-  vec3 L = normalize(vec3(0.3, 0.7, 0.4));
-  col += vec3(1.0, 0.92, 0.75) * pow(max(dot(R, L), 0.0), 220.0) * 2.5 * day;
-  float fog = 1.0 - exp(-pow(d * uFog, 2.0));
+  R.y = max(R.y, 0.02);
+
+  // Schlick Fresnel reflection (GTA V / VI crisp sky + cloud mirror at grazing angles)
+  float NdotV = max(dot(N, V), 0.0);
+  float F = 0.03 + 0.97 * pow(1.0 - NdotV, 5.0);
+  float day = clamp(dot(uFogColor, vec3(0.333)) * 1.65, 0.08, 1.0);
+
+  vec3 skyGrad = mix(uFogColor, vec3(0.14, 0.36, 0.68) * day, clamp(R.y * 1.5, 0.0, 1.0));
+  vec2 cloudUV = R.xz / (R.y + 0.18) * 0.45 + vec2(uTime * 0.012, uTime * 0.006);
+  float clouds = smoothstep(0.48, 0.80, wFbm(cloudUV));
+  vec3 skyRefl = mix(skyGrad, vec3(0.95, 0.97, 1.0) * day, clouds * 0.55 * (1.0 - R.y * 0.4));
+
+  // Deep-to-shallow tropical river/ocean body + subsurface emerald-turquoise glow
+  vec3 L = normalize(vec3(0.44, 0.62, 0.35));
+  float sss = pow(max(dot(V, -L + N * 0.45), 0.0), 3.0) * clamp(w.z * 3.5 + 0.4, 0.0, 1.0);
+  vec3 deepWater = vec3(0.03, 0.14, 0.18) * day;
+  vec3 shallowScatter = vec3(0.07, 0.34, 0.32) * day;
+  vec3 body = mix(deepWater, shallowScatter, clamp(sss * 0.75 + 0.22, 0.0, 1.0));
+
+  vec3 col = mix(body, skyRefl, F);
+
+  // Crisp sun glitter & broad specular sheen
+  vec3 H = normalize(V + L);
+  float specBroad = pow(max(dot(N, H), 0.0), 96.0) * 0.65;
+  float specGlint = pow(max(dot(R, L), 0.0), 420.0) * 4.2;
+  col += vec3(1.0, 0.94, 0.78) * (specBroad + specGlint) * day;
+
+  // Blend white frothy foam on top
+  vec3 foamCol = vec3(0.90, 0.95, 0.98) * day;
+  col = mix(col, foamCol, foam);
+
+  float fog = 1.0 - exp(-pow(dist * uFog, 2.0));
   col = mix(col, uFogColor, clamp(fog, 0.0, 1.0));
   col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
-  o = vec4(pow(col, vec3(1.0 / 2.2)), 1.0);
+  float alpha = mix(0.84, 0.98, clamp(F + foam, 0.0, 1.0));
+  o = vec4(pow(max(col, vec3(0.0)), vec3(1.0 / 2.2)), alpha);
 })GLSL";
 
 const char* kHudVS = R"GLSL(#version 300 es
@@ -685,6 +758,7 @@ bool Renderer::init(const AssetLoader& loader) {
   uWaterTime_ = glGetUniformLocation(waterProg_, "uTime");
   uWaterFog_ = glGetUniformLocation(waterProg_, "uFog");
   uWaterFogColor_ = glGetUniformLocation(waterProg_, "uFogColor");
+  uWaterPlayer_ = glGetUniformLocation(waterProg_, "uPlayer");
   uHudMvp_ = glGetUniformLocation(hudProg_, "uMVP");
   uHudClip_ = glGetUniformLocation(hudProg_, "uClip");
   uSkySun_ = glGetUniformLocation(skyProg_, "uSunDir");
@@ -750,6 +824,7 @@ bool Renderer::init(const AssetLoader& loader) {
   };
   uploadRgbaTex(pbrMaps.normalRGBA, &pbrNormTex_);
   uploadRgbaTex(pbrMaps.surfaceRGBA, &pbrSurfTex_);
+  if (loader("tex/pbr_surface.png", bytes)) loadTexture(bytes, &pbrSurfTex_, true);
 
   // 1024x1024 Real-Time Directional Sun Shadow Map FBO
   glGenTextures(1, &shadowDepthTex_);
@@ -781,10 +856,10 @@ bool Renderer::init(const AssetLoader& loader) {
   uploadPbrLibraries();
 
   const float groundQuad[3 * 4] = {
-      -3500.0f, 0.0f, -3500.0f,
-       3500.0f, 0.0f, -3500.0f,
-       3500.0f, 0.0f,  3500.0f,
-      -3500.0f, 0.0f,  3500.0f,
+      -4500.0f, 0.0f, -4500.0f,
+       4500.0f, 0.0f, -4500.0f,
+       4500.0f, 0.0f,  4500.0f,
+      -4500.0f, 0.0f,  4500.0f,
   };
   glBindBuffer(GL_ARRAY_BUFFER, groundVbo_);
   glBufferData(GL_ARRAY_BUFFER, sizeof(groundQuad), groundQuad, GL_STATIC_DRAW);
@@ -818,6 +893,7 @@ void Renderer::shutdown() {
   for (int p = 0; p < PROP_COUNT; p++) {
     for (int l = 0; l < LOD_COUNT; l++) deleteGpuMesh(&propGpu_[p][l]);
   }
+  for (int l = 0; l < LOD_COUNT; l++) deleteGpuMesh(&airplaneGpu_[l]);
   for (auto& lm : landmarkGpu_) {
     for (int l = 0; l < LOD_COUNT; l++) deleteGpuMesh(&lm[l]);
   }
@@ -994,12 +1070,35 @@ bool Renderer::buildStaticGeometry(const Game& game) {
   glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(water.v.size() * sizeof(float)),
                water.v.data(), GL_STATIC_DRAW);
 
-  // Minimap: water polygons + road ribbons in world space.
+  // Minimap: GTA V-style NW Mountain Zone + water polygons + buildings + road ribbons.
+  // Drawn first so roads/water sit cleanly on top.
   std::vector<float> mm;
   auto push = [&](float x, float y, float r, float g, float b, float a) {
     mm.push_back(x); mm.push_back(y);
     mm.push_back(r); mm.push_back(g); mm.push_back(b); mm.push_back(a);
   };
+  // NW Mountain Range contour discs on the map (GTA V Mount Chiliad style)
+  {
+    struct MtnDisc { float x, z, r, cr, cg, cb; };
+    static const MtnDisc kMtnDiscs[] = {
+        {-3340.0f, -3500.0f, 620.0f, 0.16f, 0.30f, 0.16f},
+        {-3100.0f, -3720.0f, 520.0f, 0.18f, 0.34f, 0.17f},
+        {-3560.0f, -3300.0f, 480.0f, 0.18f, 0.34f, 0.17f},
+        {-3340.0f, -3500.0f, 360.0f, 0.28f, 0.44f, 0.22f},
+        {-3340.0f, -3500.0f, 180.0f, 0.44f, 0.52f, 0.30f},
+    };
+    for (const auto& md : kMtnDiscs) {
+      const int segs = 24;
+      for (int i = 0; i < segs; i++) {
+        const float a0 = 6.2831853f * i / segs;
+        const float a1 = 6.2831853f * (i + 1) / segs;
+        push(md.x, md.z, md.cr, md.cg, md.cb, 0.92f);
+        push(md.x + std::cos(a0) * md.r, md.z + std::sin(a0) * md.r, md.cr, md.cg, md.cb, 0.92f);
+        push(md.x + std::cos(a1) * md.r, md.z + std::sin(a1) * md.r, md.cr, md.cg, md.cb, 0.92f);
+      }
+    }
+  }
+
   for (const WaterPoly& w : map.waters) {
     px.clear();
     pz.clear();
@@ -1013,6 +1112,28 @@ bool Renderer::buildStaticGeometry(const Game& game) {
       for (int c = 0; c < 3; c++) {
         const int i = tris[t + c];
         push(px[i], pz[i], 0.14f, 0.34f, 0.54f, 0.95f);
+      }
+    }
+  }
+  // Google Maps style building footprints on minimap & full map
+  for (const Building& b : map.buildings) {
+    if (b.ptCount < 3) continue;
+    px.clear();
+    pz.clear();
+    for (uint32_t k = 0; k < b.ptCount; k++) {
+      px.push_back(map.buildPts[b.firstPt + k].x);
+      pz.push_back(map.buildPts[b.firstPt + k].z);
+    }
+    std::vector<int> tris;
+    triangulate(px, pz, &tris);
+    float br = 0.24f, bg = 0.27f, bb = 0.32f;
+    if (b.kind == BLD_TEMPLE) { br = 0.65f; bg = 0.54f; bb = 0.22f; }
+    else if (b.height > 45.0f) { br = 0.30f; bg = 0.42f; bb = 0.58f; }
+    else if (b.height > 18.0f) { br = 0.28f; bg = 0.33f; bb = 0.40f; }
+    for (size_t t = 0; t + 2 < tris.size(); t += 3) {
+      for (int c = 0; c < 3; c++) {
+        const int i = tris[t + c];
+        push(px[i], pz[i], br, bg, bb, 0.90f);
       }
     }
   }
@@ -1092,10 +1213,85 @@ bool Renderer::buildChunk(const MapData& map, int cx, int cz, Chunk* out) {
       tile = static_cast<int>((hh >> 5) % 3u);
       tile = tile == 0 ? 4 : (tile == 1 ? 1 : 0);
     }
+    // Compute footprint area for realistic height & typology variation.
+    float area2 = 0.0f;
+    for (uint32_t k = 0; k < n; k++) {
+      const uint32_t k2 = (k + 1) % n;
+      area2 += px[k] * pz[k2] - px[k2] * pz[k];
+    }
+    const float footprintArea = std::fabs(area2) * 0.5f;
+    const float cbdDist = std::hypot(cxs, czs);
+    const bool inCBD = (cbdDist < 1850.0f);
+
+    float height = b.height;
+    // Unlabeled OSM buildings default to 10.0m: give authentic Phnom Penh small/mid/tall variety.
+    if (b.kind == BLD_OTHER && std::fabs(height - 10.0f) < 0.05f) {
+      const uint32_t hv = (hh >> 9) & 1023u;
+      if (footprintArea < 110.0f) {
+        height = 4.2f + (hv % 6) * 1.15f;                  // 1-3 story houses/shophouses
+      } else if (footprintArea < 420.0f) {
+        height = (inCBD ? 9.5f : 7.0f) + (hv % 8) * 1.65f;  // 3-6 story Khmer shophouses
+      } else if (inCBD && (hv % 7u) == 0u) {
+        height = 28.0f + (hv % 12) * 4.5f;                  // 9-25 story CBD / BKK1 towers
+      } else {
+        height = 11.0f + (hv % 7) * 2.2f;                   // 3-8 story mid-rises
+      }
+    }
+
     const float shadeBase = blockTint(index);
-    const float height = b.height;
     const bool isTemple = b.kind == BLD_TEMPLE;
     const bool isShop = b.kind == BLD_SHOP || b.kind == BLD_MARKET;
+    const bool isHighRise = height > 42.0f;
+
+    // Authentic Phnom Penh per-building RGB palette (shophouses, colonial ochre, glass towers).
+    V3 wallCol = {0.92f, 0.88f, 0.80f};
+    V3 trimCol = {0.94f, 0.92f, 0.88f};
+    V3 roofCol = {0.72f, 0.72f, 0.74f};
+    if (isTemple) {
+      wallCol = {0.96f, 0.92f, 0.80f};
+      trimCol = {0.98f, 0.84f, 0.34f};
+      roofCol = {1.00f, 0.82f, 0.24f};
+    } else if (b.kind == BLD_GOVERNMENT || b.kind == BLD_SCHOOL) {
+      wallCol = ((hh >> 4) & 1u) ? V3{0.95f, 0.80f, 0.44f} : V3{0.94f, 0.88f, 0.72f};
+      trimCol = {0.96f, 0.95f, 0.92f};
+      roofCol = {0.78f, 0.32f, 0.20f};
+    } else if (b.kind == BLD_INDUSTRIAL || b.kind == BLD_MARKET) {
+      wallCol = {0.78f, 0.79f, 0.80f};
+      trimCol = {0.66f, 0.68f, 0.72f};
+      roofCol = ((hh >> 4) & 1u) ? V3{0.22f, 0.44f, 0.74f} : V3{0.70f, 0.26f, 0.22f};
+    } else if (isHighRise) {
+      static const V3 kGlassPal[] = {
+          {0.52f, 0.76f, 0.95f},  // Sky blue glass (Vattanac / Canadia)
+          {0.44f, 0.74f, 0.72f},  // Emerald teal glass (Koh Pich)
+          {0.90f, 0.80f, 0.58f},  // Champagne gold glass (Gold Tower / Peak)
+          {0.46f, 0.58f, 0.74f},  // Slate steel-blue (Chip Mong / GIA)
+          {0.86f, 0.90f, 0.94f},  // Silver-white modern
+          {0.76f, 0.64f, 0.52f},  // Warm bronze glass
+      };
+      wallCol = kGlassPal[(hh >> 11) % 6u];
+      trimCol = {wallCol.x * 0.82f, wallCol.y * 0.84f, wallCol.z * 0.88f};
+      roofCol = {0.32f, 0.36f, 0.42f};
+    } else {
+      static const V3 kKhmerWallPal[] = {
+          {0.96f, 0.91f, 0.78f},  // Warm cream
+          {0.97f, 0.86f, 0.56f},  // Khmer pastel yellow / ochre
+          {0.95f, 0.75f, 0.62f},  // Soft peach / salmon
+          {0.76f, 0.90f, 0.78f},  // Mint green
+          {0.74f, 0.86f, 0.96f},  // Pastel sky blue
+          {0.95f, 0.95f, 0.94f},  // Crisp white
+          {0.88f, 0.68f, 0.56f},  // Warm terracotta stucco
+          {0.84f, 0.84f, 0.90f},  // Light lavender gray
+          {0.90f, 0.82f, 0.66f},  // Sandstone beige
+          {0.93f, 0.77f, 0.50f},  // Coral ochre
+      };
+      wallCol = kKhmerWallPal[(hh >> 11) % 10u];
+      trimCol = {0.94f, 0.92f, 0.88f};
+      const uint32_t rp = (hh >> 15) % 5u;
+      if (rp == 0u || rp == 1u) roofCol = {0.76f, 0.30f, 0.20f};       // Terracotta tile
+      else if (rp == 2u) roofCol = {0.24f, 0.44f, 0.72f};              // Blue zinc roof
+      else if (rp == 3u) roofCol = {0.22f, 0.54f, 0.40f};              // Green zinc roof
+      else roofCol = {0.72f, 0.73f, 0.75f};                            // Concrete roof
+    }
 
     // Atlas is 8 columns x 2 rows: row 0 = facade modules, row 1 = materials.
     auto tileUV = [](int t, float* u0, float* v0, float* u1, float* v1) {
@@ -1114,16 +1310,20 @@ bool Renderer::buildChunk(const MapData& map, int cx, int cz, Chunk* out) {
               kMetal = 13;
 
     // Vertical wall face pushed `off` metres along the outward normal.
-    auto face = [&](float wx0, float wz0, float wx1, float wz1, float y0, float y1,
-                    float nx, float nz, float off, int t, float lt) {
+    auto faceC = [&](float wx0, float wz0, float wx1, float wz1, float y0, float y1,
+                     float nx, float nz, float off, int t, float lt, const V3& col) {
       float u0, v0, u1, v1;
       tileUV(t, &u0, &v0, &u1, &v1);
       const float ax0 = wx0 + nx * off, az0 = wz0 + nz * off;
       const float ax1 = wx1 + nx * off, az1 = wz1 + nz * off;
-      mesh.tri(ax0, y0, az0, u0, v0, ax1, y0, az1, u1, v0, ax1, y1, az1, u1, v1, lt,
-               lt, lt);
-      mesh.tri(ax0, y0, az0, u0, v0, ax1, y1, az1, u1, v1, ax0, y1, az0, u0, v1, lt,
-               lt, lt);
+      const float r = lt * col.x, g = lt * col.y, b = lt * col.z;
+      mesh.tri(ax0, y0, az0, u0, v0, ax1, y0, az1, u1, v0, ax1, y1, az1, u1, v1, r, g, b);
+      mesh.tri(ax0, y0, az0, u0, v0, ax1, y1, az1, u1, v1, ax0, y1, az0, u0, v1, r, g, b);
+    };
+    auto face = [&](float wx0, float wz0, float wx1, float wz1, float y0, float y1,
+                    float nx, float nz, float off, int t, float lt) {
+      faceC(wx0, wz0, wx1, wz1, y0, y1, nx, nz, off, t, lt,
+            t == kTrim ? trimCol : (t == kGold ? V3{1.0f, 0.84f, 0.28f} : wallCol));
     };
     // Horizontal strip from the wall plane out to `off` at height y.
     auto ledge = [&](float wx0, float wz0, float wx1, float wz1, float y, float nx,
@@ -1133,8 +1333,10 @@ bool Renderer::buildChunk(const MapData& map, int cx, int cz, Chunk* out) {
       const float au = (u0 + u1) * 0.5f, av = (v0 + v1) * 0.5f;
       const float ax1 = wx1 + nx * off, az1 = wz1 + nz * off;
       const float ax0 = wx0 + nx * off, az0 = wz0 + nz * off;
-      mesh.tri(wx0, y, wz0, au, av, wx1, y, wz1, au, av, ax1, y, az1, au, av, lt, lt, lt);
-      mesh.tri(wx0, y, wz0, au, av, ax1, y, az1, au, av, ax0, y, az0, au, av, lt, lt, lt);
+      const V3& col = (t == kGold) ? V3{1.0f, 0.84f, 0.28f} : trimCol;
+      const float r = lt * col.x, g = lt * col.y, b = lt * col.z;
+      mesh.tri(wx0, y, wz0, au, av, wx1, y, wz1, au, av, ax1, y, az1, au, av, r, g, b);
+      mesh.tri(wx0, y, wz0, au, av, ax1, y, az1, au, av, ax0, y, az0, au, av, r, g, b);
     };
     // Horizontal quad from four world corners.
     auto cap = [&](float cx0, float cz0, float cx1, float cz1, float y, int t,
@@ -1142,12 +1344,14 @@ bool Renderer::buildChunk(const MapData& map, int cx, int cz, Chunk* out) {
       float u0, v0, u1, v1;
       tileUV(t, &u0, &v0, &u1, &v1);
       const float au = (u0 + u1) * 0.5f, av = (v0 + v1) * 0.5f;
-      mesh.tri(cx0, y, cz0, au, av, cx1, y, cz0, au, av, cx1, y, cz1, au, av, lt, lt, lt);
-      mesh.tri(cx0, y, cz0, au, av, cx1, y, cz1, au, av, cx0, y, cz1, au, av, lt, lt, lt);
+      const float r = lt * roofCol.x, g = lt * roofCol.y, b = lt * roofCol.z;
+      mesh.tri(cx0, y, cz0, au, av, cx1, y, cz0, au, av, cx1, y, cz1, au, av, r, g, b);
+      mesh.tri(cx0, y, cz0, au, av, cx1, y, cz1, au, av, cx0, y, cz1, au, av, r, g, b);
     };
 
-    const int floors =
-        static_cast<int>(clampf(std::floor(height / 3.2f + 0.5f), 1.0f, 34.0f));
+    const int floors = isHighRise
+        ? static_cast<int>(clampf(std::floor(height / 4.2f + 0.5f), 12.0f, 32.0f))
+        : static_cast<int>(clampf(std::floor(height / 3.2f + 0.5f), 1.0f, 16.0f));
     const float fh = height / floors;
     const float lightTop = (0.78f + 0.22f * kSun.y) * shadeBase;
     const float baseLight = (0.62f + 0.38f * std::max(0.0f, kSun.x)) * shadeBase;
@@ -1220,7 +1424,7 @@ bool Renderer::buildChunk(const MapData& map, int cx, int cz, Chunk* out) {
         for (int c = 0; c < 3; c++) {
           const int i = tris[t + c];
           mesh.vert(px[i], height, pz[i], (u0 + u1) * 0.5f, (v0 + v1) * 0.5f,
-                    lightTop, lightTop * 0.99f, lightTop * 0.97f);
+                    lightTop * roofCol.x, lightTop * roofCol.y, lightTop * roofCol.z);
         }
       }
     }
@@ -1417,7 +1621,7 @@ void Renderer::deleteGpuMesh(GpuMesh* m) {
 void Renderer::uploadPbrLibraries() {
   vehGpu_.resize(vehLib_.count());
   for (int i = 0; i < vehLib_.count(); i++) {
-    const VehicleAsset& a = vehLib_.get(i);
+    const VehicleAsset& a = vehLib_.getByArch(i);
     for (int l = 0; l < LOD_COUNT; l++) {
       uploadGpuMesh(a.body.lods[l], &vehGpu_[i].body[l]);
       uploadGpuMesh(a.wheel.lods[l], &vehGpu_[i].wheel[l]);
@@ -1427,6 +1631,9 @@ void Renderer::uploadPbrLibraries() {
     for (int l = 0; l < LOD_COUNT; l++) {
       uploadGpuMesh(envLib_.getProp(static_cast<PropKind>(p)).lods[l], &propGpu_[p][l]);
     }
+  }
+  for (int l = 0; l < LOD_COUNT; l++) {
+    uploadGpuMesh(envLib_.getAirplane().lods[l], &airplaneGpu_[l]);
   }
 }
 
@@ -1481,16 +1688,19 @@ void Renderer::renderShadowPass(const Game& game, const M4& lightVP) {
     drawDepth(propGpu_[p.kind][LOD1],
               matMul(matTranslate(p.pos), matMul(matRotY(p.yaw), matScale(v3(p.scale, p.scale, p.scale)))));
   }
-  auto drawVehDepth = [&](int modelId, float x, float z, float heading) {
+  auto drawVehDepth = [&](int arch, float x, float z, float heading) {
     float dx = x - game.px, dz = z - game.pz;
     if (dx * dx + dz * dz > 100.0f * 100.0f) return;
-    int mIdx = (modelId >= 0 && modelId < vehLib_.count()) ? modelId : 0;
+    int mIdx = (arch >= 0 && arch < vehLib_.count()) ? arch : 0;
     float vy = game.map.roadSurfaceY(x, z);
     drawDepth(vehGpu_[mIdx].body[LOD1], matMul(matTranslate(v3(x, vy, z)), matRotY(heading)));
   };
-  if (game.onFoot) drawVehDepth(game.model, game.carX, game.carZ, game.carHeading);
-  else drawVehDepth(game.model, game.px, game.pz, game.heading);
-  for (const auto& c : game.traffic) drawVehDepth(c.model, c.x, c.z, c.heading);
+  int playerArch = vehLib_.archForModel(game.model);
+  if (game.onFoot) drawVehDepth(playerArch, game.carX, game.carZ, game.carHeading);
+  else drawVehDepth(playerArch, game.px, game.pz, game.heading);
+  for (const auto& c : game.traffic) {
+    drawVehDepth(getVehicleVariant(c.variant).arch, c.x, c.z, c.heading);
+  }
 
   glDisableVertexAttribArray(0);
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -1581,13 +1791,13 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
   }
   glUniform1f(uPbrAlbedoMode_, 0.0f);
 
-  // 3. Player & Traffic 3D Vehicles + Separate Animated Wheels (LOD0-LOD3)
-  auto drawVehicle = [&](int modelId, float x, float z, float heading, float steerAng, float spinAng) {
+  // 3. Player & Traffic 3D Vehicles (100 Car & Motorcycle Variants) + Animated Wheels
+  auto drawVehicle = [&](int arch, float x, float z, float heading, float steerAng, float spinAng) {
     float dx = x - game.camX, dz = z - game.camZ;
     float dist = std::sqrt(dx * dx + dz * dz);
     if (dist > 340.0f) return;
-    int mIdx = (modelId >= 0 && modelId < vehLib_.count()) ? modelId : 0;
-    const VehicleAsset& va = vehLib_.get(mIdx);
+    int mIdx = (arch >= 0 && arch < vehLib_.count()) ? arch : 0;
+    const VehicleAsset& va = vehLib_.getByArch(mIdx);
     int lod = va.body.selectLOD(dist);
     float vy = game.map.roadSurfaceY(x, z);
     M4 carMat = matMul(matTranslate(v3(x, vy, z)), matRotY(heading));
@@ -1604,39 +1814,37 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
     }
   };
 
-  static const V3 kCarPalette[] = {
-      {0.92f, 0.93f, 0.95f},  // Pearl White
-      {0.10f, 0.11f, 0.13f},  // Obsidian Black
-      {0.64f, 0.67f, 0.72f},  // Metallic Silver
-      {0.12f, 0.24f, 0.48f},  // Deep Navy
-      {0.76f, 0.12f, 0.14f},  // Crimson Red (Tuk-Tuk / Sport)
-      {0.78f, 0.66f, 0.40f},  // Champagne Gold
-      {0.22f, 0.24f, 0.27f},  // Charcoal Metallic
-  };
-  auto setVehPaint = [&](int modelId, size_t idx) {
-    V3 col = kCarPalette[idx % 7];
-    if (modelId == VEH_TUKTUK) col = kCarPalette[4];  // always red, like the Phnom Penh reference
-    else if (modelId == VEH_BUS) col = {0.14f, 0.42f, 0.78f};
-    glUniform1f(uPbrUsePaint_, 1.0f);
-    glUniform3f(uPbrPaint_, col.x, col.y, col.z);
-  };
-
   float playerSpin = game.distanceDriven / 0.39f;
-  setVehPaint(game.model, 4);  // Red Cambodian Tuk-Tuk / vehicle
+  glUniform1f(uPbrUsePaint_, 1.0f);
+  glUniform3f(uPbrPaint_, 0.76f, 0.12f, 0.14f);  // Red Cambodian sports coupe / vehicle
+  int pArch = vehLib_.archForModel(game.model);
   if (game.onFoot) {
-    drawVehicle(game.model, game.carX, game.carZ, game.carHeading, 0.0f, playerSpin);
+    drawVehicle(pArch, game.carX, game.carZ, game.carHeading, 0.0f, playerSpin);
   } else {
-    drawVehicle(game.model, game.px, game.pz, game.heading, hud.steer * 0.45f, playerSpin);
+    drawVehicle(pArch, game.px, game.pz, game.heading, hud.steer * 0.45f, playerSpin);
   }
   for (size_t i = 0; i < game.traffic.size(); i++) {
     const auto& c = game.traffic[i];
-    setVehPaint(c.model, i);
+    const VehicleVariant vv = getVehicleVariant(c.variant);
+    glUniform1f(uPbrUsePaint_, 1.0f);
+    glUniform3f(uPbrPaint_, vv.paintColor.x, vv.paintColor.y, vv.paintColor.z);
     float cSpin = (c.s * c.dir) / 0.35f;
-    drawVehicle(c.model, c.x, c.z, c.heading, 0.0f, cSpin);
+    drawVehicle(vv.arch, c.x, c.z, c.heading, 0.0f, cSpin);
   }
   glUniform1f(uPbrUsePaint_, 0.0f);
 
-  // 4. Rigged & Animated 3D Pedestrians + Riders + Player (On-Foot or Driving)
+  // 3b. 3D Commercial Airplanes flying in the sky over Phnom Penh
+  for (const Airplane& a : game.planes) {
+    float dx = a.x - game.camX, dz = a.z - game.camZ;
+    float dist = std::sqrt(dx * dx + dz * dz);
+    if (dist > 2200.0f) continue;
+    int lod = envLib_.getAirplane().selectLOD(dist * 0.18f);
+    M4 planeMat = matMul(matTranslate(v3(a.x, a.y, a.z)),
+                         matMul(matRotY(a.heading), matRotZ(a.bank)));
+    drawGpuMesh(airplaneGpu_[lod], planeMat, vp);
+  }
+
+  // 4. Rigged & Animated 3D Pedestrians (100 Variants) + Riders + Player
   charBatch_.clear();
   if (game.onFoot) {
     CharAnimState pState = ANIM_IDLE;
@@ -1645,9 +1853,7 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
     else if (std::fabs(game.speed) > 4.2f) pState = ANIM_RUN;
     else if (std::fabs(game.speed) > 0.25f) pState = ANIM_WALK;
     M4 pRoot = matMul(matTranslate(v3(game.px, game.py, game.pz)), matRotY(game.heading));
-    // Black Cambodia jacket + blue jeans (matching GTA Phnom Penh look)
-    charRig_.emitPosedMesh(charBatch_, LOD0, pState, game.walkPhase, pRoot,
-                           {0.10f, 0.11f, 0.13f}, {0.16f, 0.26f, 0.46f});
+    charRig_.emitPosedMesh(charBatch_, LOD0, pState, game.walkPhase, pRoot, game.playerVariant);
   } else {
     float drvY = game.map.roadSurfaceY(game.px, game.pz);
     M4 drvRoot;
@@ -1661,8 +1867,7 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
                                        game.pz + std::sin(game.heading) * 0.36f)),
                        matRotY(game.heading));
     }
-    charRig_.emitPosedMesh(charBatch_, LOD1, ANIM_DRIVE, timeSeconds, drvRoot,
-                           {0.10f, 0.11f, 0.13f}, {0.16f, 0.26f, 0.46f});
+    charRig_.emitPosedMesh(charBatch_, LOD1, ANIM_DRIVE, timeSeconds, drvRoot, game.playerVariant);
   }
   // Traffic motorcycle & tuk-tuk 3D riders
   for (size_t i = 0; i < game.traffic.size(); i++) {
@@ -1675,8 +1880,7 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
     M4 rRoot = matMul(matTranslate(v3(c.x + std::sin(c.heading) * fwdOff, rY,
                                       c.z + std::cos(c.heading) * fwdOff)),
                       matRotY(c.heading));
-    charRig_.emitPosedMesh(charBatch_, LOD2, ANIM_DRIVE, timeSeconds, rRoot,
-                           {0.18f, 0.32f, 0.56f}, {0.14f, 0.16f, 0.22f});
+    charRig_.emitPosedMesh(charBatch_, LOD2, ANIM_DRIVE, timeSeconds, rRoot, c.variant);
   }
 
   for (size_t i = 0; i < game.peds.size(); i++) {
@@ -1685,12 +1889,9 @@ void Renderer::drawPbrScene(const Game& game, const HudState& hud, const M4& vp,
     float dist = std::sqrt(dx * dx + dz * dz);
     if (dist > 160.0f) continue;
     int lod = dist < 30.0f ? LOD0 : (dist < 75.0f ? LOD1 : LOD2);
-    CharAnimState st = p.speed > 2.4f ? ANIM_RUN : ANIM_WALK;
+    CharAnimState st = (p.running || p.speed > 2.4f) ? ANIM_RUN : ANIM_WALK;
     M4 pRoot = matMul(matTranslate(v3(p.x, 0.0f, p.z)), matRotY(p.heading));
-    V3 shirtCol = (i % 3 == 0) ? v3(0.75f, 0.25f, 0.20f)
-                : (i % 3 == 1) ? v3(0.20f, 0.48f, 0.68f)
-                               : v3(0.84f, 0.78f, 0.24f);
-    charRig_.emitPosedMesh(charBatch_, lod, st, p.phase, pRoot, shirtCol, {0.16f, 0.18f, 0.24f});
+    charRig_.emitPosedMesh(charBatch_, lod, st, p.phase, pRoot, p.variant);
   }
   if (!charBatch_.empty()) {
     glUniformMatrix4fv(uPbrMvp_, 1, GL_FALSE, vp.m);
@@ -1951,16 +2152,51 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
       *oy = -(wz - hud.fullMapCenterZ) / rZ;
     };
 
-    // Independence Monument marker
-    {
+    // Phnom Penh Google-Maps style landmark pins & district/river labels
+    struct MapPoi { double lat, lon; const char* name; float r, g, b; };
+    static const MapPoi kMapPois[] = {
+        {11.5564, 104.9282, "INDEPENDENCE MONUMENT", 0.98f, 0.58f, 0.12f},
+        {11.5637, 104.9313, "ROYAL PALACE",          0.98f, 0.82f, 0.24f},
+        {11.5761, 104.9231, "WAT PHNOM",             0.96f, 0.72f, 0.28f},
+        {11.5696, 104.9212, "CENTRAL MARKET",        0.95f, 0.52f, 0.30f},
+        {11.5586, 104.9122, "OLYMPIC STADIUM",       0.32f, 0.88f, 0.52f},
+        {11.5734, 104.9189, "VATTANAC CAPITAL",      0.32f, 0.82f, 0.98f},
+        {11.5658, 104.9291, "NATIONAL MUSEUM",       0.92f, 0.44f, 0.28f},
+        {11.5553, 104.9377, "NAGAWORLD",             0.96f, 0.78f, 0.26f},
+        {11.5475, 104.9328, "AEON MALL 1",           0.92f, 0.36f, 0.70f},
+        {11.5535, 104.9435, "KOH PICH",              0.30f, 0.92f, 0.80f},
+        {11.5880, 104.8975, "MOUNTAIN ZONE (HIGHLANDS)", 0.46f, 0.90f, 0.42f},
+    };
+    for (const auto& poi : kMapPois) {
+      float wx, wz, mx, my;
+      game.worldFromLatLon(poi.lat, poi.lon, &wx, &wz);
+      worldToHud(wx, wz, &mx, &my);
+      if (std::fabs(mx) < ax - 0.08f && std::fabs(my) < 0.88f) {
+        disc(mx, my, 0.024f, poi.r, poi.g, poi.b, 0.98f, 14);
+        disc(mx, my, 0.010f, 1.0f, 1.0f, 1.0f, 0.98f, 10);
+        float lw = textWidth(poi.name, 0.0046f);
+        panel(mx - lw * 0.5f - 0.016f, my + 0.032f, lw + 0.032f, 0.038f,
+              0.04f, 0.05f, 0.08f, 0.86f);
+        text(poi.name, mx - lw * 0.5f, my + 0.043f, 0.0046f,
+             poi.r, poi.g, poi.b, 0.98f);
+      }
+    }
+    struct MapZoneLbl { float wx, wz; const char* name; bool water; };
+    static const MapZoneLbl kMapZones[] = {
+        {-200.0f, -1350.0f, "DAUN PENH", false},
+        { 150.0f,   750.0f, "BKK 1", false},
+        {-1900.0f, -850.0f, "TOUL KORK", false},
+        {-200.0f,  1750.0f, "TOUL TOM POUNG", false},
+        {1150.0f, -1200.0f, "TONLE SAP RIVER", true},
+        {1850.0f,   200.0f, "MEKONG RIVER", true},
+    };
+    for (const auto& z : kMapZones) {
       float mx, my;
-      worldToHud(0.0f, 0.0f, &mx, &my);
-      if (std::fabs(mx) < ax && std::fabs(my) < 1.0f) {
-        disc(mx, my, 0.032f, 0.98f, 0.58f, 0.12f, 0.98f, 16);
-        const char* lbl = "INDEPENDENCE MONUMENT";
-        float lw = textWidth(lbl, 0.0055f);
-        panel(mx - lw * 0.5f - 0.02f, my + 0.045f, lw + 0.04f, 0.046f, 0.04f, 0.05f, 0.08f, 0.86f);
-        text(lbl, mx - lw * 0.5f, my + 0.058f, 0.0055f, 1.0f, 0.90f, 0.60f, 0.98f);
+      worldToHud(z.wx, z.wz, &mx, &my);
+      if (std::fabs(mx) < ax - 0.10f && std::fabs(my) < 0.88f) {
+        float lw = textWidth(z.name, 0.0052f);
+        text(z.name, mx - lw * 0.5f, my, 0.0052f,
+             z.water ? 0.52f : 0.82f, z.water ? 0.84f : 0.86f, z.water ? 1.0f : 0.92f, 0.72f);
       }
     }
     // Parked car marker when on foot
@@ -2361,17 +2597,21 @@ void Renderer::draw(const Game& game, const HudState& hud, float timeSeconds) {
 
   // Water.
   if (waterVerts_ > 0) {
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glUseProgram(waterProg_);
     glUniformMatrix4fv(uWaterMvp_, 1, GL_FALSE, vp.m);
     glUniform3f(uWaterCam_, eye.x, eye.y, eye.z);
     glUniform3f(uWaterFogColor_, fogColor.x, fogColor.y, fogColor.z);
     glUniform1f(uWaterFog_, kFogDensity);
     glUniform1f(uWaterTime_, timeSeconds);
+    glUniform4f(uWaterPlayer_, game.px, game.pz, game.speed, game.swimming ? 1.0f : 0.0f);
     glBindBuffer(GL_ARRAY_BUFFER, waterVbo_);
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 32, nullptr);
     glDrawArrays(GL_TRIANGLES, 0, waterVerts_);
     glDisableVertexAttribArray(0);
+    glDisable(GL_BLEND);
   }
 
   // Roads, buildings and cars share the textured program.

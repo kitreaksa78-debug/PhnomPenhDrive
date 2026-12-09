@@ -66,6 +66,10 @@ bool Game::init(const uint8_t* mapBytes, size_t size) {
   }
   resetPlayer(x, z, h);
   spawnTraffic(120);   // after the player, so traffic can keep clear of it
+  planes.clear();
+  planes.push_back({0, 140.0f, 0, 0, -0.16f, 820.0f, 0.2f,  0.048f, 0.0f, 0.0f});
+  planes.push_back({0, 185.0f, 0, 0,  0.14f, 1150.0f, 2.3f, -0.036f, 250.0f, -180.0f});
+  planes.push_back({0, 230.0f, 0, 0, -0.12f, 1480.0f, 4.4f,  0.030f, -300.0f, 240.0f});
   spawnPeds(320);
   return true;
 }
@@ -156,14 +160,16 @@ void Game::spawnTraffic(int count) {
     c.s = rndRange(0.0f, len);
     c.dir = rnd01() < 0.5f ? -1.0f : 1.0f;
     c.speed = rndRange(6.0f, 14.0f);
-    const float pick = rnd01();
-    c.model = pick < 0.28f ? VEH_MOTO
-              : pick < 0.46f ? VEH_SEDAN
-              : pick < 0.62f ? VEH_SUV
-              : pick < 0.76f ? VEH_TUKTUK
-              : pick < 0.86f ? VEH_PICKUP
-              : pick < 0.93f ? VEH_BUS
-                             : VEH_TRUCK;
+    c.variant = static_cast<int>(rnd01() * 99.99f) % 100;
+    if (c.variant >= 60) {
+      c.model = VEH_MOTO;
+    } else {
+      static const int kBaseModels[12] = {
+          VEH_SEDAN, VEH_SUV, VEH_SEDAN, VEH_SEDAN,
+          VEH_PICKUP, VEH_TUKTUK, VEH_SEDAN, VEH_SUV,
+          VEH_SEDAN, VEH_SEDAN, VEH_BUS, VEH_TRUCK};
+      c.model = kBaseModels[c.variant % 12];
+    }
     c.wobble = rndRange(0.0f, 6.2831f);
     float sx = 0, sz = 0, sh = 0;
     if (sampleRoad(c.road, c.s, &sx, &sz, &sh)) {
@@ -180,45 +186,60 @@ void Game::spawnTraffic(int count) {
 }
 
 void Game::updateTraffic(float dt) {
-  for (TrafficCar& c : traffic) {
+  for (size_t idx = 0; idx < traffic.size(); idx++) {
+    TrafficCar& c = traffic[idx];
     const float len = roads_.total[c.road];
     if (len < 1.0f) continue;
-    float dpx = c.x - px, dpz = c.z - pz;
-    float yieldFactor = (dpx * dpx + dpz * dpz < 10.0f * 10.0f) ? 0.35f : 1.0f;
-    c.s += c.speed * yieldFactor * dt * c.dir;
-    if (c.s > len) { c.s = len; c.dir = -1.0f; }
-    if (c.s < 0.0f) { c.s = 0.0f; c.dir = 1.0f; }
-    float hx = 0;
-    if (!sampleRoad(c.road, c.s, &c.x, &c.z, &hx)) continue;
-    const float wanted = c.dir > 0 ? hx : hx + 3.14159265f;
-    const float laneOff = std::min(map.roadWidth(map.roads[c.road].cls) * 0.24f, 3.0f);
-    c.x -= std::cos(wanted) * laneOff;
-    c.z += std::sin(wanted) * laneOff;
-    c.heading += angleDelta(c.heading, wanted) * clampf(dt * 6.0f, 0.0f, 1.0f);
-    c.wobble += dt;
 
-    // Traffic that ends up on top of the player, or drifts far away, is moved
-    // to another street so the road always feels busy.
-    {
-      const float rx = c.x - px, rz = c.z - pz;
-      const float d2c = rx * rx + rz * rz;
-      if (d2c < 7.0f * 7.0f) {
-        if (relocateTraffic(c, 45.0f, 200.0f)) continue;
-      } else if (d2c > 380.0f * 380.0f) {
-        if (relocateTraffic(c, 40.0f, 230.0f)) continue;
+    // Smoothly yield to the player and to traffic ahead on the same lane (no sudden teleports).
+    const float dpx = c.x - px, dpz = c.z - pz;
+    const float dp2 = dpx * dpx + dpz * dpz;
+    float yieldFactor = 1.0f;
+    if (dp2 < 8.5f * 8.5f) yieldFactor = 0.0f;
+    else if (dp2 < 16.0f * 16.0f) yieldFactor = 0.35f;
+
+    for (size_t j = 0; j < traffic.size(); j++) {
+      if (j == idx) continue;
+      const TrafficCar& o = traffic[j];
+      if (o.road == c.road && o.dir == c.dir) {
+        const float ds = (o.s - c.s) * c.dir;
+        if (ds > 0.0f && ds < 10.5f) {
+          yieldFactor = std::min(yieldFactor, ds < 6.0f ? 0.0f : 0.35f);
+        }
       }
     }
 
-    // Keep traffic out of the player.
-    const VehicleDims pd = vehicleDims(model);
-    const float dx = c.x - px, dz = c.z - pz;
-    const float minDist = 2.4f + pd.width * 0.5f;
-    const float d2 = dx * dx + dz * dz;
-    if (d2 < minDist * minDist && d2 > 1e-4f) {
-      const float d = std::sqrt(d2);
-      const float push = (minDist - d) * 0.5f;
-      c.x += dx / d * push;
-      c.z += dz / d * push;
+    c.s += c.speed * yieldFactor * dt * c.dir;
+    if (c.s > len || c.s < 0.0f) {
+      if (dp2 > 85.0f * 85.0f && relocateTraffic(c, 100.0f, 320.0f)) continue;
+      if (c.s > len) { c.s = len; c.dir = -1.0f; }
+      if (c.s < 0.0f) { c.s = 0.0f; c.dir = 1.0f; }
+    }
+
+    float hx = 0;
+    float targetX = c.x, targetZ = c.z;
+    if (!sampleRoad(c.road, c.s, &targetX, &targetZ, &hx)) continue;
+    const float wanted = c.dir > 0 ? hx : hx + 3.14159265f;
+    const float laneOff = std::min(map.roadWidth(map.roads[c.road].cls) * 0.24f, 3.0f);
+    targetX -= std::cos(wanted) * laneOff;
+    targetZ += std::sin(wanted) * laneOff;
+
+    // Smoothly blend position & heading so cars never snap sideways across lanes.
+    const float blend = clampf(dt * 8.0f, 0.0f, 1.0f);
+    const float jumpD2 = (targetX - c.x) * (targetX - c.x) + (targetZ - c.z) * (targetZ - c.z);
+    if (jumpD2 < 9.0f * 9.0f) {
+      c.x = targetX;
+      c.z = targetZ;
+    } else {
+      c.x += (targetX - c.x) * blend;
+      c.z += (targetZ - c.z) * blend;
+    }
+    c.heading += angleDelta(c.heading, wanted) * clampf(dt * 6.0f, 0.0f, 1.0f);
+    c.wobble += dt;
+
+    // Only relocate cars that are genuinely far off-screen.
+    if (dp2 > 420.0f * 420.0f) {
+      relocateTraffic(c, 90.0f, 310.0f);
     }
   }
 }
@@ -243,13 +264,17 @@ void Game::spawnPeds(int count) {
     if (len < 12.0f) continue;
     p.s = rnd01() * len;
     p.dir = rnd01() < 0.5f ? 1.0f : -1.0f;
+    p.sideSign = rnd01() < 0.5f ? 1.0f : -1.0f;
     p.speed = 0.9f + rnd01() * 0.8f;
     p.phase = rnd01() * 6.2831f;
     p.look = rnd01() < 0.5f ? 0 : 1;
+    p.variant = static_cast<int>(rnd01() * 99.99f) % 100;
+    p.running = (rnd01() < 0.16f);
+    if (p.running) p.speed = 2.6f + rnd01() * 1.1f;
     float x = 0, z = 0, h = 0;
     if (!sampleRoad(p.road, p.s, &x, &z, &h)) continue;
     const Road& rd = map.roads[p.road];
-    const float side = (p.dir > 0 ? 1.0f : -1.0f) * (map.roadWidth(rd.cls) * 0.5f + 1.4f);
+    const float side = p.sideSign * (map.roadWidth(rd.cls) * 0.5f + 1.4f);
     p.x = x + std::cos(h) * side;
     p.z = z - std::sin(h) * side;
     p.heading = h;
@@ -303,6 +328,7 @@ bool Game::relocatePed(Pedestrian& p, float minD, float maxD) {
     p.road = ri;
     p.s = s;
     p.dir = dir;
+    p.sideSign = dir;
     p.x = sx;
     p.z = sz;
     p.heading = h + (dir > 0 ? 0.0f : 3.14159265f);
@@ -315,22 +341,36 @@ void Game::updatePeds(float dt) {
   for (Pedestrian& p : peds) {
     const float len = roads_.total[p.road];
     if (len < 1.0f) continue;
-    const float far2 = (p.x - px) * (p.x - px) + (p.z - pz) * (p.z - pz);
+    const float dpx = p.x - px, dpz = p.z - pz;
+    const float far2 = dpx * dpx + dpz * dpz;
     if (far2 > 300.0f * 300.0f) {
-      relocatePed(p, 30.0f, 260.0f);
+      relocatePed(p, 35.0f, 250.0f);
       continue;
     }
-    p.s += p.speed * dt * p.dir;
+    // Pause gently if the player's vehicle is right next to them.
+    const float pace = (!onFoot && far2 < 4.5f * 4.5f) ? 0.0f : 1.0f;
+    p.s += p.speed * pace * dt * p.dir;
     if (p.s > len) { p.s = len; p.dir = -1.0f; }
     if (p.s < 0.0f) { p.s = 0.0f; p.dir = 1.0f; }
     float h = 0;
-    if (!sampleRoad(p.road, p.s, &p.x, &p.z, &h)) continue;
+    float nx = p.x, nz = p.z;
+    if (!sampleRoad(p.road, p.s, &nx, &nz, &h)) continue;
     const Road& rd = map.roads[p.road];
-    const float side = (p.dir > 0 ? 1.0f : -1.0f) * (map.roadWidth(rd.cls) * 0.5f + 1.4f);
-    p.x += std::cos(h) * side;
-    p.z -= std::sin(h) * side;
+    // Stay on the same sidewalk (p.sideSign) when turning around so peds never jump across streets!
+    const float side = p.sideSign * (map.roadWidth(rd.cls) * 0.5f + 1.4f);
+    nx += std::cos(h) * side;
+    nz -= std::sin(h) * side;
+    map.grid.query(nx, nz, 3.0f, [&](uint32_t bIdx) {
+      float dx = 0, dz = 0;
+      if (pushCircleOutOfPolygon(map, map.buildings[bIdx], nx, nz, 0.55f, &dx, &dz)) {
+        nx += dx;
+        nz += dz;
+      }
+    });
+    p.x = nx;
+    p.z = nz;
     p.heading = h + (p.dir > 0 ? 0.0f : 3.14159265f);
-    p.phase += dt * (2.0f + p.speed * 2.5f);
+    if (pace > 0.0f) p.phase += dt * (2.0f + p.speed * 2.5f);
   }
 }
 
@@ -340,17 +380,15 @@ void Game::collideTraffic() {
   for (TrafficCar& c : traffic) {
     const VehicleDims d = vehicleDims(c.model);
     const float dx = px - c.x, dz = pz - c.z;
-    const float minD = (pd.length + d.length) * 0.30f + 0.35f;
+    const float minD = (pd.length + d.length) * 0.28f + 0.30f;
     const float d2 = dx * dx + dz * dz;
     if (d2 > minD * minD || d2 < 1e-4f) continue;
     const float dd = std::sqrt(d2);
-    const float push = minD - dd;
-    px += dx / dd * push * 0.55f;
-    pz += dz / dd * push * 0.55f;
-    c.x -= dx / dd * push * 0.35f;
-    c.z -= dz / dd * push * 0.35f;
-    speed *= 0.55f;
-    c.speed *= 0.6f;
+    // Cap separation impulse so cars never shoot out or launch on overlap.
+    const float push = std::min(minD - dd, 0.75f);
+    px += (dx / dd) * push * 0.65f;
+    pz += (dz / dd) * push * 0.65f;
+    speed *= 0.72f;
   }
 }
 
@@ -397,8 +435,8 @@ void Game::collidePlayer() {
     if (speed < -cap) speed = -cap;
   }
   // Keep the car on the mapped area.
-  px = clampf(px, map.minX + 4.0f, map.maxX - 4.0f);
-  pz = clampf(pz, map.minZ + 4.0f, map.maxZ - 4.0f);
+  px = clampf(px, map.minX - 650.0f, map.maxX + 120.0f);
+  pz = clampf(pz, map.minZ - 650.0f, map.maxZ + 120.0f);
 }
 
 void Game::update(float dt, const InputState& rawIn) {
@@ -505,13 +543,21 @@ void Game::update(float dt, const InputState& rawIn) {
         pz += dz;
       }
     });
-    px = clampf(px, map.minX + 4.0f, map.maxX - 4.0f);
-    pz = clampf(pz, map.minZ + 4.0f, map.maxZ - 4.0f);
+    px = clampf(px, map.minX - 650.0f, map.maxX + 120.0f);
+    pz = clampf(pz, map.minZ - 650.0f, map.maxZ + 120.0f);
 
     timeOfDay += dt * (24.0f / 1440.0f);
     if (timeOfDay >= 24.0f) timeOfDay -= 24.0f;
     updateTraffic(dt);
     updatePeds(dt);
+  for (Airplane& a : planes) {
+    a.orbitAngle += a.omega * dt;
+    a.x = a.centerX + std::cos(a.orbitAngle) * a.orbitR;
+    a.z = a.centerZ + std::sin(a.orbitAngle) * a.orbitR;
+    float dir = (a.omega >= 0.0f) ? 1.0f : -1.0f;
+    a.heading = std::atan2(-std::sin(a.orbitAngle) * dir, std::cos(a.orbitAngle) * dir);
+    a.bank = (a.omega >= 0.0f) ? -0.18f : 0.18f;
+  }
 
     // 3rd-person GTA on-foot camera
     const float back = 4.9f;
@@ -581,6 +627,14 @@ void Game::update(float dt, const InputState& rawIn) {
   carHeading = heading;
   updateTraffic(dt);
   updatePeds(dt);
+  for (Airplane& a : planes) {
+    a.orbitAngle += a.omega * dt;
+    a.x = a.centerX + std::cos(a.orbitAngle) * a.orbitR;
+    a.z = a.centerZ + std::sin(a.orbitAngle) * a.orbitR;
+    float dir = (a.omega >= 0.0f) ? 1.0f : -1.0f;
+    a.heading = std::atan2(-std::sin(a.orbitAngle) * dir, std::cos(a.orbitAngle) * dir);
+    a.bank = (a.omega >= 0.0f) ? -0.18f : 0.18f;
+  }
 
   if (!std::isfinite(px) || !std::isfinite(pz) || !std::isfinite(heading) ||
       !std::isfinite(speed)) {

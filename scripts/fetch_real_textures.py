@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Fetch CC0 1K PBR textures from ambientCG and convert to 512x512 PNGs.
 
-Falls back gracefully to the bundled PNG textures if offline or rate-limited.
+Extracts Albedo, NormalGL, Roughness, and Ambient Occlusion maps into
+app/src/main/assets/tex/ (including packed pbr_surface.png: R=Rough, G=Metal, B=AO).
+Falls back gracefully to bundled PNG textures if offline or rate-limited.
 """
 import io
 import os
@@ -52,6 +54,24 @@ def save_png(raw_bytes: bytes, out_name: str, size: int = 512,
     print(f"Saved {out_name} ({os.path.getsize(out_path)} bytes)")
 
 
+def save_pbr_surface(rough_bytes: bytes | None, ao_bytes: bytes | None, size: int = 512) -> None:
+    if rough_bytes is None and ao_bytes is None:
+        return
+    if rough_bytes is not None:
+        r_img = Image.open(io.BytesIO(rough_bytes)).convert("L").resize((size, size), Image.Resampling.LANCZOS)
+    else:
+        r_img = Image.new("L", (size, size), 210)
+    g_img = Image.new("L", (size, size), 0)  # Metallic=0 for dielectric asphalt/stone
+    if ao_bytes is not None:
+        b_img = Image.open(io.BytesIO(ao_bytes)).convert("L").resize((size, size), Image.Resampling.LANCZOS)
+    else:
+        b_img = Image.new("L", (size, size), 235)
+    surf = Image.merge("RGB", (r_img, g_img, b_img))
+    out_path = os.path.join(TEX_DIR, "pbr_surface.png")
+    surf.save(out_path, format="PNG", optimize=True)
+    print(f"Saved pbr_surface.png ({os.path.getsize(out_path)} bytes)")
+
+
 JOBS = [
     {
         "id": "Asphalt012",
@@ -60,6 +80,7 @@ JOBS = [
             ("_Color.jpg", "asphalt_albedo.png", 512, None),
             ("_NormalGL.jpg", "asphalt_normal.png", 512, None),
         ],
+        "pack_surface": True,
     },
     {
         "id": "Grass001",
@@ -97,6 +118,11 @@ def main() -> int:
                         print(f"  WARN: {suffix} not found in {job['id']}.zip", file=sys.stderr)
                         continue
                     save_png(zf.read(member), out_name, size=size, tint=tint)
+                if job.get("pack_surface"):
+                    rm = find_member(zf, "_Roughness.jpg")
+                    am = find_member(zf, "_AmbientOcclusion.jpg")
+                    save_pbr_surface(zf.read(rm) if rm else None,
+                                     zf.read(am) if am else None, size=512)
         except Exception as exc:
             print(f"  WARN: failed to fetch {job['id']}: {exc}; keeping bundled fallback.",
                   file=sys.stderr)

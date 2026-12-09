@@ -1,5 +1,6 @@
-// Rigged 3D Human Character with 17-bone skeleton, clothing/skin PBR meshes,
-// LOD0-LOD3, and procedural animation states (Idle, Walk, Run, Jump, Drive).
+// Rigged 3D Human Character with 17-bone skeleton, 100 distinct procedural variants
+// (body proportions, 10 hairstyles/headgear, 5 outfit/accessory styles, skin/clothing palettes),
+// LOD0-LOD3, and procedural animation states (Idle, Walk, Run, Jump, Drive, Swim).
 #pragma once
 
 #include <array>
@@ -48,20 +49,44 @@ struct BonePose {
   V3 rotEuler = {0, 0, 0};    // Local XYZ rotation (radians)
 };
 
+struct HumanVariant {
+  float heightScale = 1.0f;
+  float widthScale = 1.0f;
+  int hairStyle = 0;   // 0..9 (fade, side-part, bob, long, ponytail, spiky, curly, cap, sunhat, helmet)
+  int topStyle = 0;    // 0..4 (tshirt, polo, jacket, hoodie, backpack)
+  bool hasGlasses = false;
+  V3 skinColor = {0.74f, 0.56f, 0.42f};
+  V3 hairColor = {0.09f, 0.08f, 0.07f};
+  V3 shirtColor = {0.20f, 0.34f, 0.24f};
+  V3 jacketColor = {0.08f, 0.09f, 0.11f};
+  V3 pantsColor = {0.18f, 0.24f, 0.34f};
+  V3 shoeColor = {0.12f, 0.12f, 0.13f};
+};
+
+// Returns one of 100 distinct deterministic human presets (variantId wrapped to 0..99).
+HumanVariant getHumanVariant(int variantId);
+
 struct CharacterRig {
+  static constexpr int kHairStyles = 10;
+  static constexpr int kTopStyles = 5;
+
   std::array<Bone, BONE_COUNT> bones;
   // Per-bone 3D sub-meshes at LOD0..LOD3 (bound in bone-local space).
   std::array<LODGroup, BONE_COUNT> boneMeshes;
+  std::array<LODGroup, kHairStyles> hairMeshes;
+  std::array<LODGroup, kTopStyles> topExtraMeshes;
+  LODGroup glassesMesh;
 
   void build();
 
   // Evaluates world-space bone matrices for a given animation state and phase [0..2pi].
   void evaluatePose(CharAnimState state, float phase, const M4& rootTransform,
-                    std::array<M4, BONE_COUNT>& outWorldMats) const;
+                    std::array<M4, BONE_COUNT>& outWorldMats,
+                    float heightScale = 1.0f, float widthScale = 1.0f) const;
 
-  // Appends the posed 3D character mesh into `out` at the requested LOD level.
+  // Appends the posed 3D character mesh into `out` at the requested LOD level using one of 100 variants.
   void emitPosedMesh(MeshData& out, int lod, CharAnimState state, float phase,
-                     const M4& rootTransform, V3 shirtColor, V3 pantsColor) const;
+                     const M4& rootTransform, int variantId) const;
 };
 
 }  // namespace pp

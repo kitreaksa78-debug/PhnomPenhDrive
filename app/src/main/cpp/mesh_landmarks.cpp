@@ -333,6 +333,136 @@ void buildModernSkyscraper(LODGroup& grp) {
 }
 
 
+
+void buildVattanacCapital(LODGroup& grp) {
+  grp.name = "VattanacCapital";
+  grp.lodDistances[0] = 120.0f;
+  grp.lodDistances[1] = 280.0f;
+  grp.lodDistances[2] = 600.0f;
+
+  for (int l = 0; l < LOD_COUNT; l++) {
+    MeshBuilder mb(grp.lods[l]);
+    // Podium lifestyle mall base
+    mb.setMaterial(mat::stone({0.36f, 0.38f, 0.42f}));
+    mb.addBeveledBox(v3(0, 9.0f, 0), v3(40.0f, 18.0f, 34.0f), 0.30f);
+
+    // Signature dragon-back curved tiered glass tower (187m)
+    mb.setMaterial(mat::glass());
+    mb.addBeveledBox(v3(0, 56.0f, 0.0f), v3(28.0f, 78.0f, 24.0f), 0.45f);
+    mb.addBeveledBox(v3(2.0f, 118.0f, 0.0f), v3(22.0f, 52.0f, 20.0f), 0.40f);
+    mb.addBeveledBox(v3(5.0f, 160.0f, 0.0f), v3(15.0f, 36.0f, 16.0f), 0.35f);
+
+    if (l <= LOD1) {
+      mb.setMaterial(mat::steel());
+      for (int y = 26; y <= 170; y += 14) {
+        mb.addBox(v3(y > 95 ? 2.0f : 0.0f, static_cast<float>(y), 0.0f),
+                  v3(y > 140 ? 15.6f : (y > 95 ? 22.6f : 28.6f), 0.55f, y > 95 ? 20.6f : 24.6f));
+      }
+      // Illuminated sky-bar crown & spire
+      mb.setMaterial(mat::neonSign({0.30f, 0.80f, 1.0f}));
+      mb.addBox(v3(5.0f, 179.0f, 0.0f), v3(15.5f, 1.1f, 16.5f));
+      mb.setMaterial(mat::gold());
+      mb.addCylinder(v3(6.0f, 179.5f, 0.0f), 0.9f, 0.25f, 10.0f, 8);
+    }
+    grp.lods[l].computeBounds();
+  }
+  grp.collision = {{0, 80.0f, 0}, {20.0f, 80.0f, 17.0f}};
+}
+
+void buildNationalMuseum(LODGroup& grp) {
+  grp.name = "NationalMuseum";
+  grp.lodDistances[0] = 90.0f;
+  grp.lodDistances[1] = 200.0f;
+  grp.lodDistances[2] = 420.0f;
+
+  for (int l = 0; l < LOD_COUNT; l++) {
+    MeshBuilder mb(grp.lods[l]);
+    // Signature terracotta-red Khmer courtyard museum
+    mb.setMaterial(mat::terracotta());
+    mb.addBeveledBox(v3(0, 4.5f, 0), v3(46.0f, 9.0f, 34.0f), 0.15f);
+    // Warm sandstone base plinth
+    mb.setMaterial(mat::stone({0.78f, 0.68f, 0.54f}));
+    mb.addBox(v3(0, 0.6f, 0), v3(48.0f, 1.2f, 36.0f));
+    // Steep red clay-tile roofs & central Khmer spire
+    mb.setMaterial(mat::terracotta());
+    mb.addGableRoof(v3(0, 9.0f, 0), 47.0f, 35.0f, 5.2f, 0.9f);
+    mb.setMaterial(mat::gold());
+    mb.addCylinder(v3(0, 14.0f, 0), 1.8f, 0.2f, 8.5f, l <= LOD1 ? 10 : 6);
+    grp.lods[l].computeBounds();
+  }
+  grp.collision = {{0, 5.0f, 0}, {24.0f, 5.0f, 18.0f}};
+}
+
+void buildNagaWorld(LODGroup& grp) {
+  grp.name = "NagaWorld";
+  grp.lodDistances[0] = 110.0f;
+  grp.lodDistances[1] = 240.0f;
+  grp.lodDistances[2] = 500.0f;
+
+  for (int l = 0; l < LOD_COUNT; l++) {
+    MeshBuilder mb(grp.lods[l]);
+    // Grand cream-and-gold podium & twin hotel wings
+    mb.setMaterial(mat::concrete({0.94f, 0.88f, 0.74f}));
+    mb.addBeveledBox(v3(0, 8.0f, 0), v3(66.0f, 16.0f, 38.0f), 0.25f);
+    mb.setMaterial(mat::glass());
+    mb.addBeveledBox(v3(-16.0f, 34.0f, 0), v3(24.0f, 38.0f, 22.0f), 0.25f);
+    mb.addBeveledBox(v3(16.0f, 38.0f, 0), v3(24.0f, 46.0f, 22.0f), 0.25f);
+    if (l <= LOD1) {
+      mb.setMaterial(mat::gold());
+      mb.addBox(v3(0, 16.2f, 19.2f), v3(40.0f, 1.8f, 0.8f));
+      mb.addBox(v3(-16.0f, 53.5f, 0), v3(24.6f, 1.2f, 22.6f));
+      mb.addBox(v3(16.0f, 61.5f, 0), v3(24.6f, 1.2f, 22.6f));
+    }
+    grp.lods[l].computeBounds();
+  }
+  grp.collision = {{0, 25.0f, 0}, {33.0f, 25.0f, 19.0f}};
+}
+
+void buildAeonMall(LODGroup& grp) {
+  grp.name = "AeonMall";
+  grp.lodDistances[0] = 110.0f;
+  grp.lodDistances[1] = 240.0f;
+  grp.lodDistances[2] = 480.0f;
+
+  for (int l = 0; l < LOD_COUNT; l++) {
+    MeshBuilder mb(grp.lods[l]);
+    mb.setMaterial(mat::concrete({0.92f, 0.93f, 0.95f}));
+    mb.addBeveledBox(v3(0, 11.0f, 0), v3(68.0f, 22.0f, 48.0f), 0.30f);
+    mb.setMaterial(mat::glass());
+    mb.addBox(v3(0, 11.0f, 24.1f), v3(44.0f, 16.0f, 0.6f));
+    if (l <= LOD1) {
+      mb.setMaterial(mat::neonSign({0.85f, 0.20f, 0.58f})); // signature Aeon magenta band
+      mb.addBox(v3(0, 20.5f, 24.4f), v3(36.0f, 1.4f, 0.5f));
+    }
+    grp.lods[l].computeBounds();
+  }
+  grp.collision = {{0, 11.0f, 0}, {34.0f, 11.0f, 24.0f}};
+}
+
+void buildKohPichTower(LODGroup& grp) {
+  grp.name = "KohPichTower";
+  grp.lodDistances[0] = 120.0f;
+  grp.lodDistances[1] = 280.0f;
+  grp.lodDistances[2] = 600.0f;
+
+  for (int l = 0; l < LOD_COUNT; l++) {
+    MeshBuilder mb(grp.lods[l]);
+    mb.setMaterial(mat::stone({0.30f, 0.34f, 0.40f}));
+    mb.addBeveledBox(v3(0, 7.0f, 0), v3(36.0f, 14.0f, 36.0f), 0.25f);
+    mb.setMaterial(mat::glass());
+    mb.addBeveledBox(v3(-8.5f, 68.0f, 0), v3(14.0f, 108.0f, 18.0f), 0.30f);
+    mb.addBeveledBox(v3(8.5f, 76.0f, 0), v3(14.0f, 124.0f, 18.0f), 0.30f);
+    if (l <= LOD1) {
+      mb.setMaterial(mat::steel());
+      mb.addBox(v3(0, 56.0f, 0), v3(20.0f, 3.2f, 12.0f)); // skybridge
+      mb.setMaterial(mat::neonSign({0.25f, 0.92f, 0.78f}));
+      mb.addBox(v3(8.5f, 138.5f, 0), v3(14.4f, 1.0f, 18.4f));
+    }
+    grp.lods[l].computeBounds();
+  }
+  grp.collision = {{0, 60.0f, 0}, {18.0f, 60.0f, 18.0f}};
+}
+
 void buildCambodianFlag(LODGroup& grp) {
   grp.name = "CambodianFlag";
   for (int l = 0; l < LOD_COUNT; l++) {
@@ -424,12 +554,19 @@ static const LandmarkSpec kLandmarkSpecs[] = {
     {11.5540, 104.9260,-0.10f, buildModernSkyscraper,     17.0f, 17.0f, false},
     {11.5612, 104.9248, 0.05f, buildModernSkyscraper,     17.0f, 17.0f, false},
     {11.5575, 104.9345, 0.00f, buildTraditionalHouse,      5.0f,  6.5f, false},
-    {11.5680, 104.9050, 0.00f, buildForestMountain,        0.0f,  0.0f, false},
-    {11.5780, 104.9250, 0.00f, buildForestMountain,        0.0f,  0.0f, false},
-    {11.5420, 104.9380, 0.00f, buildForestMountain,        0.0f,  0.0f, false},
+    // GTA V-style Mountain Region at the NW edge of the map (completely outside city streets!)
+    {11.5880, 104.8975, 0.00f, buildForestMountain,        0.0f,  0.0f, false},
+    {11.5902, 104.8998, 0.85f, buildForestMountain,        0.0f,  0.0f, false},
+    {11.5862, 104.8955, 1.70f, buildForestMountain,        0.0f,  0.0f, false},
+    {11.5895, 104.8958, 2.40f, buildForestMountain,        0.0f,  0.0f, false},
     {11.5567, 104.9287, 0.20f, buildCambodianFlag,         0.0f,  0.0f, false},
     {11.5655, 104.9322, 0.10f, buildCambodianFlag,         0.0f,  0.0f, false},
     {11.5680, 104.9328, 0.10f, buildCambodianFlag,         0.0f,  0.0f, false},
+    {11.5734, 104.9189, 0.05f, buildVattanacCapital,       22.0f, 19.0f, false},
+    {11.5658, 104.9291, 0.12f, buildNationalMuseum,        25.0f, 19.0f, false},
+    {11.5553, 104.9377, 0.08f, buildNagaWorld,             34.0f, 20.0f, false},
+    {11.5475, 104.9328, 0.02f, buildAeonMall,              35.0f, 25.0f, false},
+    {11.5535, 104.9435, 0.15f, buildKohPichTower,          19.0f, 19.0f, false},
 };
 
 static bool pointInLandmarkFootprint(float px, float pz, float lx, float lz,

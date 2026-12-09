@@ -32,6 +32,7 @@ class EnvironmentMeshLibrary {
  public:
   void buildAll();
   const LODGroup& getProp(PropKind kind) const { return props_[kind]; }
+  const LODGroup& getAirplane() const { return airplane_; }
 
   // Generates 3D prop placements + bridge geometry + power line catenaries from the OSM road network.
   void populateFromMap(const MapData& map, std::vector<PropInstance>& outProps,
@@ -39,6 +40,7 @@ class EnvironmentMeshLibrary {
 
  private:
   LODGroup props_[PROP_COUNT];
+  LODGroup airplane_;
 };
 
 }  // namespace pp

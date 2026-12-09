@@ -40,6 +40,7 @@ struct TrafficCar {
   float speed = 8.0f;
   float x = 0.0f, z = 0.0f, heading = 0.0f;
   int model = VEH_SEDAN;
+  int variant = 0;  // 0..99 distinct car/moto variant
   float wobble = 0.0f;
 };
 
@@ -48,10 +49,20 @@ struct Pedestrian {
   uint32_t road = 0;
   float s = 0.0f;
   float dir = 1.0f;
+  float sideSign = 1.0f;
   float speed = 1.2f;
   float x = 0.0f, z = 0.0f, heading = 0.0f;
   float phase = 0.0f;
   int look = 0;   // 0 = front sprite, 1 = back sprite base
+  int variant = 0; // 0..99 distinct human variant
+  bool running = false;
+};
+
+struct Airplane {
+  float x = 0.0f, y = 160.0f, z = 0.0f;
+  float heading = 0.0f, bank = 0.0f;
+  float orbitR = 900.0f, orbitAngle = 0.0f, omega = 0.045f;
+  float centerX = 0.0f, centerZ = 0.0f;
 };
 
 class Game {
@@ -87,8 +98,10 @@ class Game {
   float timeOfDay = 14.42f;   // hours, advances as the game runs
   float distanceDriven = 0.0f;
   float fuel = 0.82f;            // 0..1, drains while driving
+  int playerVariant = 0;
   std::vector<TrafficCar> traffic;
   std::vector<Pedestrian> peds;
+  std::vector<Airplane> planes;
 
   bool init(const uint8_t* mapBytes, size_t size);
   void update(float dt, const InputState& in);
