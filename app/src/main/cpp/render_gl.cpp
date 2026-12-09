@@ -2506,8 +2506,6 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
     arc(rx, sy, sr * 0.88f, sr, 0.0f, 6.2831853f, 0.88f, 0.92f, 0.98f, 0.78f);
     tri(rx + sr * 0.40f, sy, rx - sr * 0.22f, sy + sr * 0.34f, rx - sr * 0.22f,
         sy - sr * 0.34f, 1, 1, 1, 0.96f);
-    text("STEER", (lx + rx) * 0.5f - textWidth("STEER", 0.0052f) * 0.5f,
-         sy - sr - 0.046f, 0.0052f, 1, 1, 1, 0.92f);
   }
 
   // ---------------- speedometer (bottom-right beside BRAKE/GAS, matching GTA layout) ----------------
@@ -2545,8 +2543,6 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
             dw, dh, 1, 1, 1, 0.98f);
         v /= 10;
       }
-      text("KM/H", sx - textWidth("KM/H", 0.0062f) * 0.5f, sy - 0.056f, 0.0062f,
-           0.80f, 0.84f, 0.88f, 0.95f);
     }
     {
       const float fw = 0.26f, fx = sx - fw * 0.5f, fy = sy - 0.120f;
@@ -2568,7 +2564,6 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
     arc(gx, gy, gr * 0.89f, gr, 0.0f, 6.2831853f, 0.90f, 0.98f, 0.92f, 0.78f);
     tri(gx, gy + gr * 0.42f, gx - gr * 0.32f, gy - gr * 0.16f, gx + gr * 0.32f,
         gy - gr * 0.16f, 1, 1, 1, 0.96f);
-    text("SPRINT", gx - textWidth("SPRINT", 0.0056f) * 0.5f, gy - gr - 0.046f, 0.0056f, 1, 1, 1, 0.98f);
 
     const float bx = ax - 0.60f, by = -0.68f, br = 0.135f;
     disc(bx, by, br * 1.06f, 0.04f, 0.02f, 0.02f, 0.50f, 22);
@@ -2577,7 +2572,6 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
     arc(bx, by, br * 0.88f, br, 0.0f, 6.2831853f, 0.96f, 0.90f, 0.90f, 0.75f);
     tri(bx, by + br * 0.38f, bx - br * 0.30f, by - br * 0.12f, bx + br * 0.30f,
         by - br * 0.12f, 1, 1, 1, 0.96f);
-    text("JUMP", bx - textWidth("JUMP", 0.0056f) * 0.5f, by - br - 0.046f, 0.0056f, 1, 1, 1, 0.98f);
 
     if (game.nearVehicle(6.0f)) {
       const float cx2 = ax - 0.42f, cy2 = -0.30f, cr2 = 0.125f;
@@ -2588,7 +2582,6 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
       quad(cx2 - cr2 * 0.34f, cy2 + cr2 * 0.06f, cr2 * 0.68f, cr2 * 0.22f, 1, 1, 1, 0.96f);
       disc(cx2 - cr2 * 0.28f, cy2 - cr2 * 0.24f, cr2 * 0.12f, 0.15f, 0.15f, 0.18f, 1.0f, 10);
       disc(cx2 + cr2 * 0.28f, cy2 - cr2 * 0.24f, cr2 * 0.12f, 0.15f, 0.15f, 0.18f, 1.0f, 10);
-      text("CAR", cx2 - textWidth("CAR", 0.0052f) * 0.5f, cy2 - cr2 - 0.042f, 0.0052f, 1, 1, 1, 0.96f);
     }
   } else {
     // Driving mode: GAS pedal, BRAKE pedal, and EXIT button
@@ -2601,7 +2594,6 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
     quad(gx - gr * 0.24f, gy - gr * 0.42f, gr * 0.48f, gr * 0.84f, 1, 1, 1, 0.94f);
     quad(gx - gr * 0.18f, gy + gr * 0.04f, gr * 0.36f, gr * 0.07f, 0.18f, 0.60f, 0.24f, 0.95f);
     quad(gx - gr * 0.18f, gy - gr * 0.16f, gr * 0.36f, gr * 0.07f, 0.18f, 0.60f, 0.24f, 0.95f);
-    text("GAS", gx - textWidth("GAS", 0.0058f) * 0.5f, gy - gr - 0.046f, 0.0058f, 1, 1, 1, 0.98f);
 
     const float bx = ax - 0.59f, by = -0.64f, br = 0.145f;
     disc(bx, by, br * 1.06f, 0.04f, 0.02f, 0.02f, 0.50f, 22);
@@ -2610,7 +2602,6 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
     arc(bx, by, br * 0.88f, br, 0.0f, 6.2831853f, 0.96f, 0.90f, 0.90f, 0.78f);
     quad(bx - br * 0.36f, by - br * 0.26f, br * 0.72f, br * 0.52f, 1, 1, 1, 0.94f);
     quad(bx - br * 0.28f, by - br * 0.04f, br * 0.56f, br * 0.08f, 0.68f, 0.18f, 0.16f, 0.95f);
-    text("BRAKE", bx - textWidth("BRAKE", 0.0056f) * 0.5f, by - br - 0.046f, 0.0056f, 1, 1, 1, 0.98f);
 
     const float cx2 = ax - 0.40f, cy2 = -0.26f, cr2 = 0.120f;
     disc(cx2, cy2, cr2 * 1.06f, 0.03f, 0.04f, 0.05f, 0.50f, 22);
@@ -2620,7 +2611,6 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
     quad(cx2 - cr2 * 0.32f, cy2 + cr2 * 0.06f, cr2 * 0.64f, cr2 * 0.20f, 1, 1, 1, 0.96f);
     disc(cx2 - cr2 * 0.26f, cy2 - cr2 * 0.22f, cr2 * 0.11f, 0.15f, 0.15f, 0.18f, 1.0f, 10);
     disc(cx2 + cr2 * 0.26f, cy2 - cr2 * 0.22f, cr2 * 0.11f, 0.15f, 0.15f, 0.18f, 1.0f, 10);
-    text("EXIT", cx2 - textWidth("EXIT", 0.0052f) * 0.5f, cy2 - cr2 - 0.042f, 0.0052f, 1, 1, 1, 0.96f);
   }
 
   // ---------------- circular GTA minimap frame + markers (NO black square!) ----------------
@@ -2639,19 +2629,6 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
   arc(mmCxA, mmCy, mmRad * 0.95f, mmRad * 1.04f, 0.0f, 6.2831853f, 0.45f, 0.88f, 0.98f, 0.96f);
 
   {
-    const float ny = mmCy + mmRad;
-    disc(mmCxA, ny, 0.036f, 0.05f, 0.06f, 0.08f, 0.92f, 16);
-    arc(mmCxA, ny, 0.031f, 0.037f, 0.0f, 6.2831853f, 0.92f, 0.94f, 0.96f, 0.92f);
-    text("N", mmCxA - textWidth("N", 0.0072f) * 0.5f, ny - 0.017f, 0.0072f, 1, 1, 1, 0.98f);
-  }
-  {
-    const float lw = mmRad * 1.65f;
-    panel(mmCxA - lw * 0.5f, mmCy - mmRad - 0.068f, lw, 0.046f, 0.03f, 0.04f, 0.05f, 0.84f);
-    const float tw = textWidth("PHNOM PENH", 0.0064f);
-    text("PHNOM PENH", mmCxA - tw * 0.5f, mmCy - mmRad - 0.055f, 0.0064f,
-         0.96f, 0.97f, 0.98f, 0.98f);
-  }
-  {
     float wx = (0.0f - game.px) / hud.minimapRange * mmRad;
     float wz = (0.0f - game.pz) / hud.minimapRange * mmRad;
     float wLen = std::hypot(wx, wz);
@@ -2667,13 +2644,6 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
     if (dx * dx + dz * dz < (mmRad * 0.88f) * (mmRad * 0.88f)) {
       disc(mmCxA + dx, mmCy - dz, 0.018f, 0.25f, 0.85f, 0.98f, 0.98f, 12);
     }
-  }
-  {
-    float dMon = std::hypot(game.px, game.pz);
-    const char* msg = dMon > 30.0f ? "GO TO INDEPENDENCE MONUMENT" : "INDEPENDENCE MONUMENT";
-    float mw = textWidth(msg, 0.0062f);
-    panel(-mw * 0.5f - 0.04f, 0.88f, mw + 0.08f, 0.056f, 0.04f, 0.05f, 0.07f, 0.65f);
-    text(msg, -mw * 0.5f, 0.896f, 0.0062f, 0.98f, 0.98f, 1.0f, 0.96f);
   }
   {
     const float mh = 0.028f;

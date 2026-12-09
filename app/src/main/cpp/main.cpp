@@ -22,6 +22,7 @@
 #include "core_math.h"
 #include "mesh_landmarks.h"
 #include "render_gl.h"
+#include "splash.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "PPDrive", __VA_ARGS__)
 
@@ -97,6 +98,7 @@ struct AppState {
 
   pp::Game game;
   pp::Renderer renderer;
+  pp::Splash splash;
   pp::HudState hud;
 
   bool gameReady = false;
@@ -114,6 +116,12 @@ struct AppState {
   bool mapPanning = false;
   float mapPanLastX = 0.0f, mapPanLastY = 0.0f;
   double startTime = 0.0;
+
+  // loading screen
+  double splashStart = 0.0;   // first splash frame
+  double holdUntil = 0.0;     // splash stays opaque until then, then fades
+  float loadProgress = 0.0f;
+  bool splashTried = false;
 };
 
 AppState g;
@@ -238,6 +246,8 @@ bool initEgl(android_app* app) {
 
 void termEgl() {
   if (g.display != EGL_NO_DISPLAY) {
+    g.splash.shutdown();
+    g.splashTried = false;
     g.renderer.shutdown();
     g.rendererReady = false;
     eglMakeCurrent(g.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
@@ -252,7 +262,30 @@ void termEgl() {
 
 // --------------------------------------------------------------- startup ----
 
-void firstFrameInit(android_app* app) {
+constexpr float kSplashMinSeconds = 2.4f;  // logo stays up at least this long
+constexpr float kSplashFadeSeconds = 0.7f;
+
+void ensureSplash(android_app* app) {
+  if (g.splash.ready() || g.splashTried) return;
+  g.splashTried = true;  // one attempt per GL context; the game still loads without it
+  std::vector<uint8_t> png;
+  if (readAsset(app, "splash.png", png) && g.splash.init(png)) {
+    flog("splash ready");
+  } else {
+    flog("splash.png missing or invalid; loading without splash art");
+  }
+  if (g.splashStart == 0.0) g.splashStart = nowSeconds();
+}
+
+void drawSplashFrame(float alpha) {
+  glClearColor(0.02f, 0.01f, 0.05f, 1.0f);
+  glClear(GL_COLOR_BUFFER_BIT);
+  g.splash.draw(g.width, g.height, g.loadProgress, alpha);
+  eglSwapBuffers(g.display, g.surface);
+}
+
+// Runs ONE loading stage per call, so the loop can redraw the splash between stages.
+void initStep(android_app* app) {
   if (!g.assetsLoaded) {
     if (!readAsset(app, "map.ppmap", g.mapBytes)) {
       flog("ERROR: cannot read assets/map.ppmap");
@@ -261,6 +294,8 @@ void firstFrameInit(android_app* app) {
     }
     flog("map.ppmap loaded: %zu bytes", g.mapBytes.size());
     g.assetsLoaded = true;
+    g.loadProgress = 0.12f;
+    return;
   }
 
   if (!g.gameReady) {
@@ -282,9 +317,11 @@ void firstFrameInit(android_app* app) {
     g.game.camY = 1.62f;
     g.game.camFov = 0.80f;
     g.gameReady = true;
+    g.loadProgress = 0.45f;
     flog("map ready: %zu roads, %zu buildings, spawn %.1f,%.1f heading %.2f",
          g.game.map.roads.size(), g.game.map.buildings.size(), g.game.px,
          g.game.pz, g.game.heading);
+    return;
   }
 
   if (!g.rendererReady) {
@@ -298,9 +335,14 @@ void firstFrameInit(android_app* app) {
     }
     g.renderer.resize(g.width, g.height);
     g.rendererReady = true;
+    g.loadProgress = 1.0f;
     flog("renderer ready");
+    g.startTime = nowSeconds();
+    if (g.holdUntil == 0.0) {
+      const double minEnd = g.splashStart + kSplashMinSeconds;
+      g.holdUntil = nowSeconds() > minEnd ? nowSeconds() : minEnd;
+    }
   }
-  g.startTime = nowSeconds();
 }
 
 // --------------------------------------------------------------- input ----
@@ -457,7 +499,7 @@ void android_main(android_app* app) {
     switch (cmd) {
       case APP_CMD_INIT_WINDOW:
         flog("cmd: INIT_WINDOW");
-        if (a->window && initEgl(a)) firstFrameInit(a);
+        if (a->window) initEgl(a);  // assets load in the main loop, behind the splash
         break;
       case APP_CMD_TERM_WINDOW:
         flog("cmd: TERM_WINDOW");
@@ -502,8 +544,22 @@ void android_main(android_app* app) {
     }
     if (g.display == EGL_NO_DISPLAY || g.surface == EGL_NO_SURFACE) continue;
     if (!g.gameReady || !g.rendererReady) {
-      firstFrameInit(app);
-      if (!g.gameReady || !g.rendererReady || g.initFailed) continue;
+      if (g.initFailed) continue;
+      ensureSplash(app);
+      // Bar creeps toward the next milestone so it never looks frozen.
+      const float shown = g.loadProgress + (!g.assetsLoaded ? 0.04f : (!g.gameReady ? 0.12f : 0.25f));
+      const float keep = g.loadProgress;
+      g.loadProgress = shown;
+      drawSplashFrame(1.0f);
+      g.loadProgress = keep;
+      initStep(app);
+      last = nowSeconds();
+      continue;
+    }
+    if (nowSeconds() < g.holdUntil) {
+      drawSplashFrame(1.0f);
+      last = nowSeconds();
+      continue;
     }
 
     const double now = nowSeconds();
@@ -535,6 +591,10 @@ void android_main(android_app* app) {
     g.hud.brakeHeld = g.brake;
 
     g.renderer.draw(g.game, g.hud, static_cast<float>(now - g.startTime));
+    if (g.splash.ready()) {
+      const float fade = 1.0f - static_cast<float>((now - g.holdUntil) / kSplashFadeSeconds);
+      if (fade > 0.0f) g.splash.draw(g.width, g.height, 1.0f, fade);
+    }
     if (g.frameCount < 3) {
       const GLenum glErr = glGetError();
       if (glErr != GL_NO_ERROR) flog("gl error 0x%x on frame %d", glErr, g.frameCount);

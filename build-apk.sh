@@ -38,6 +38,7 @@ LIB32="$BUILD/lib/armeabi-v7a/lib$LIB.so"
 
 echo "[1/7] staging assets"
 cp app/src/main/assets/map.ppmap "$STAGE/"
+cp app/src/main/assets/splash.png "$STAGE/" 2>/dev/null || true
 cp app/src/main/assets/*.ppmesh "$STAGE/" 2>/dev/null || true
 cp app/src/main/assets/*.pppack "$STAGE/" 2>/dev/null || true
 cp app/src/main/assets/*.m4a "$STAGE/" 2>/dev/null || true
