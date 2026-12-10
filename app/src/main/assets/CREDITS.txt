@@ -67,11 +67,11 @@ Each mint.gg model page states: "CC0 1.0 Universal - personal and commercial
 use, editing and redistribution with no attribution". The models are
 generic designs made by Mint, not scans of real vehicles.
 
-CC0 building, car and motorbike meshes (v2.0)
+CC0 building, car and motorbike meshes (v2.1)
 --------------------------
 assets/models/city/ is cooked from CC0 1.0 models of mint.gg's free 3D
 catalogue, downloaded at build time by tools/fetch_cc0_glb.py.
-Current set: 52 building models (one or more per building kind the map uses:
+Current set: 136 building models (one or more per building kind the map uses:
 shophouse, tube house, house, apartment block, office tower, temple, market,
 school, warehouse) listed in assets/models/city/manifest.txt, and 12 vehicles
 listed in assets/models/city/cars.txt (city cars, hatchback, SUV, van, pickup,

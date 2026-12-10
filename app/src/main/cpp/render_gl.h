@@ -24,6 +24,14 @@ struct HudState {
   bool handbrakeHeld = false;
   float minimapRange = 300.0f;   // metres from centre to edge
   bool fullMap = false;          // true: the whole city map covers the screen
+  // On foot: walk stick on the left, ENTER CAR / JUMP / RUN on the right.
+  bool onFoot = false;
+  bool swimming = false;
+  bool nearCar = false;
+  bool enterHeld = false;
+  bool jumpHeld = false;
+  bool runHeld = false;
+  float moveX = 0.0f, moveZ = 0.0f;
 };
 
 class Renderer {

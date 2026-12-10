@@ -59,7 +59,7 @@ bool Game::init(const uint8_t* mapBytes, size_t size) {
   model = vehicleFirstOfKind(VK_SUV) + 2;   // start in a mid-size SUV
   resetPlayer(x, z, h);
   spawnTraffic(110);   // after the player, so traffic can keep clear of it
-  spawnPeds(320);
+  spawnPeds(520);      // people over the whole neighbourhood, not one spot
   spawnPlanes();
   return true;
 }
@@ -108,6 +108,12 @@ void Game::resetPlayer(float x, float z, float newHeading) {
   heading = newHeading;
   speed = 0.0f;
   steerSmooth = 0.0f;
+  onFoot = false;
+  jumpY = 0.0f;
+  jumpV = 0.0f;
+  carX = x;
+  carZ = z;
+  carHeading = newHeading;
   camYaw = newHeading;
   const float back = 13.0f;
   camX = x - std::sin(newHeading) * back;
@@ -119,8 +125,89 @@ void Game::respawnActors() {
   traffic.clear();
   peds.clear();
   spawnTraffic(110);
-  spawnPeds(320);
+  spawnPeds(520);
   spawnPlanes();
+}
+
+// Step out of the car on the left side. The car stays in the world where it
+// was stopped, so the player can walk around it and get back in.
+void Game::exitCar() {
+  if (onFoot) return;
+  onFoot = true;
+  speed = 0.0f;
+  carX = px;
+  carZ = pz;
+  carHeading = heading;
+  const VehicleDims d = vehicleDims(model);
+  const float side = d.width * 0.5f + 1.15f;
+  const float rx = std::cos(heading), rz = -std::sin(heading);   // car right side
+  px = carX + rx * side;
+  pz = carZ + rz * side;
+  jumpY = 0.0f;
+  jumpV = 0.0f;
+  // Never stand inside a wall: push out of the nearest building.
+  for (int pass = 0; pass < 3; pass++) {
+    map.grid.query(px, pz, 4.0f, [&](uint32_t index) {
+      float dx = 0, dz = 0;
+      if (pushCircleOutOfPolygon(map, map.buildings[index], px, pz, 0.55f, &dx, &dz)) {
+        px += dx;
+        pz += dz;
+      }
+    });
+  }
+}
+
+float Game::nearestCarDistance() const {
+  if (!onFoot) return 0.0f;
+  float best = std::hypot(px - carX, pz - carZ);
+  for (const TrafficCar& c : traffic) {
+    const float d = std::hypot(px - c.x, pz - c.z);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+// Get in: a traffic car right next to the player takes over, otherwise the
+// player's own car slides over if it is close. No car is ever removed.
+bool Game::enterCar() {
+  if (!onFoot) return false;
+  int best = -1;
+  float bestD = 4.2f;
+  for (size_t i = 0; i < traffic.size(); i++) {
+    const float d = std::hypot(px - traffic[i].x, pz - traffic[i].z);
+    if (d < bestD) {
+      bestD = d;
+      best = static_cast<int>(i);
+    }
+  }
+  if (best >= 0) {
+    const TrafficCar& c = traffic[static_cast<size_t>(best)];
+    model = c.model;
+    px = c.x;
+    pz = c.z;
+    heading = c.heading;
+    carX = c.x;
+    carZ = c.z;
+    carHeading = c.heading;
+    // The stopped car is gone from the traffic list; the player drives it now.
+    traffic.erase(traffic.begin() + best);
+  } else {
+    const float d = std::hypot(px - carX, pz - carZ);
+    if (d > 14.0f) {
+      // Too far to walk back: bring the car to the player.
+      carX = px + std::sin(heading) * 3.0f;
+      carZ = pz + std::cos(heading) * 3.0f;
+      carHeading = heading;
+    }
+    px = carX;
+    pz = carZ;
+    heading = carHeading;
+  }
+  onFoot = false;
+  speed = 0.0f;
+  jumpY = 0.0f;
+  jumpV = 0.0f;
+  return true;
 }
 
 float Game::rnd01() {
@@ -276,28 +363,64 @@ void Game::updateTraffic(float dt) {
     c.heading += angleDelta(c.heading, wanted) * clampf(dt * 6.0f, 0.0f, 1.0f);
     c.wobble += dt;
 
-    // Traffic that ends up on top of the player, or drifts far away, is moved
-    // to another street so the road always feels busy.
+    // A car that drifts far away comes back to a street near the player, so
+    // the city always has traffic. A car that touches the player is pushed
+    // aside instead of vanishing.
     {
       const float rx = c.x - px, rz = c.z - pz;
       const float d2c = rx * rx + rz * rz;
-      if (d2c < 7.0f * 7.0f) {
-        if (relocateTraffic(c, 45.0f, 200.0f)) continue;
-      } else if (d2c > 380.0f * 380.0f) {
+      if (d2c > 380.0f * 380.0f) {
         if (relocateTraffic(c, 40.0f, 230.0f)) continue;
       }
     }
 
-    // Keep traffic out of the player.
-    const VehicleDims pd = vehicleDims(model);
+    // Keep traffic out of the player (on foot or in a car).
+    const float pd = onFoot ? 0.9f : vehicleDims(model).width * 0.5f + 2.4f;
+    const VehicleDims cd = vehicleDims(c.model);
     const float dx = c.x - px, dz = c.z - pz;
-    const float minDist = 2.4f + pd.width * 0.5f;
+    const float minDist = pd + cd.width * 0.5f;
     const float d2 = dx * dx + dz * dz;
     if (d2 < minDist * minDist && d2 > 1e-4f) {
       const float d = std::sqrt(d2);
       const float push = (minDist - d) * 0.5f;
       c.x += dx / d * push;
       c.z += dz / d * push;
+      if (push > 0.01f) c.speed *= 0.85f;
+      if (!std::isfinite(c.x) || !std::isfinite(c.z)) {
+        c.x = px;
+        c.z = pz;
+      }
+    }
+  }
+  separateTraffic();
+}
+
+// Cars must not drive through each other. Close pairs are pushed apart along
+// the line between them; nothing is deleted and nothing can go NaN.
+void Game::separateTraffic() {
+  const size_t n = traffic.size();
+  for (size_t i = 0; i < n; i++) {
+    TrafficCar& a = traffic[i];
+    const VehicleDims da = vehicleDims(a.model);
+    for (size_t j = i + 1; j < n; j++) {
+      TrafficCar& b = traffic[j];
+      const float dx = b.x - a.x, dz = b.z - a.z;
+      const float d2 = dx * dx + dz * dz;
+      if (d2 > 64.0f) continue;   // 8 m: no pair beyond that can overlap
+      const VehicleDims db = vehicleDims(b.model);
+      const float minD = (da.length + db.length) * 0.30f + 0.4f;
+      if (d2 >= minD * minD) continue;
+      const float d = std::sqrt(d2);
+      const float push = (minD - (d > 0.001f ? d : 0.001f)) * 0.5f;
+      const float ux = d > 0.001f ? dx / d : 1.0f;
+      const float uz = d > 0.001f ? dz / d : 0.0f;
+      a.x -= ux * push;
+      a.z -= uz * push;
+      b.x += ux * push;
+      b.z += uz * push;
+      // The slower car slows down a little more, so a traffic jam clears.
+      if (a.speed > b.speed) a.speed *= 0.92f;
+      else b.speed *= 0.92f;
     }
   }
 }
@@ -318,7 +441,7 @@ void Game::spawnPeds(int count) {
   for (int i = 0; i < count; i++) {
     Pedestrian p;
     float rx = 0, rz = 0, rh = 0;
-    if (!localRoadSpot(12.0f, 280.0f, &p.road, &p.s, &rx, &rz, &rh)) {
+    if (!localRoadSpot(15.0f, 420.0f, &p.road, &p.s, &rx, &rz, &rh)) {
       p.road = drivableRoads_[static_cast<size_t>(rnd01() * (drivableRoads_.size() - 1))];
       if (roads_.total[p.road] < 12.0f) continue;
       p.s = rnd01() * roads_.total[p.road];
@@ -378,8 +501,13 @@ void Game::updatePeds(float dt) {
       continue;
     }
     p.s += p.speed * dt * p.dir;
-    if (p.s > len) { p.s = len; p.dir = -1.0f; }
-    if (p.s < 0.0f) { p.s = 0.0f; p.dir = 1.0f; }
+    // A walker who reaches the end of a street steps into the next one, so the
+    // city does not look like everyone is pacing the same short stretch.
+    if (p.s > len || p.s < 0.0f) {
+      if (relocatePed(p, 12.0f, 300.0f)) continue;
+      if (p.s > len) { p.s = len; p.dir = -1.0f; }
+      if (p.s < 0.0f) { p.s = 0.0f; p.dir = 1.0f; }
+    }
     float h = 0;
     if (!sampleRoad(p.road, p.s, &p.x, &p.z, &h)) continue;
     const Road& rd = map.roads[p.road];
@@ -388,6 +516,10 @@ void Game::updatePeds(float dt) {
     p.z -= std::sin(h) * side;
     p.heading = h + (p.dir > 0 ? 0.0f : 3.14159265f);
     p.phase += dt * (2.0f + p.speed * 2.5f);
+    if (!std::isfinite(p.x) || !std::isfinite(p.z)) {
+      p.x = px;
+      p.z = pz;
+    }
   }
 }
 
@@ -445,10 +577,130 @@ void Game::collidePlayer() {
   pz = clampf(pz, map.minZ + 4.0f, map.maxZ - 4.0f);
 }
 
+// True when (x, z) is inside a river, lake or pond of the OSM map.
+bool Game::inWater(float x, float z) const {
+  for (const WaterPoly& w : map.waters) {
+    if (w.ptCount < 4) continue;
+    float x0 = 1e30f, x1 = -1e30f, z0 = 1e30f, z1 = -1e30f;
+    for (uint32_t i = 0; i < w.ptCount; i++) {
+      const RoadPt& p = map.waterPts[w.firstPt + i];
+      if (p.x < x0) x0 = p.x;
+      if (p.x > x1) x1 = p.x;
+      if (p.z < z0) z0 = p.z;
+      if (p.z > z1) z1 = p.z;
+    }
+    if (x < x0 || x > x1 || z < z0 || z > z1) continue;
+    if (pointInPolygon(map.waterPts, w.firstPt, w.ptCount, x, z)) return true;
+  }
+  return false;
+}
+
+// Walking, running and jumping in the streets. Buildings and cars push the
+// player back; nothing is removed from the world.
+void Game::updateOnFoot(float dt, const InputState& in) {
+  if (in.exitCar) return;   // already on foot
+  if (in.enterCar) enterCar();
+  if (!onFoot) return;
+
+  float mx = clampf(in.moveX, -1.0f, 1.0f);
+  float mz = clampf(in.moveZ, -1.0f, 1.0f);
+  // Movement is relative to the camera, which is how a third-person game feels.
+  const float fx = std::sin(camYaw), fz = std::cos(camYaw);
+  const float rx = -fz, rz = fx;
+  float dx = fx * mz + rx * mx;
+  float dz = fz * mz + rz * mx;
+  const float len = std::hypot(dx, dz);
+  if (len > 1.0f) {
+    dx /= len;
+    dz /= len;
+  }
+  // In the river or a lake the player swims: slower, and no jumping.
+  swimming = inWater(px, pz);
+  if (swimming) {
+    jumpY = 0.0f;
+    jumpV = 0.0f;
+  }
+  const float walk = swimming ? (in.run ? 3.4f : 1.5f) : (in.run ? 6.6f : 2.7f);
+  const float step = std::min(len, 1.0f) * walk * dt;
+  px += dx * step;
+  pz += dz * step;
+  walkSpeed = len > 0.05f ? walk : 0.0f;
+  if (len > 0.05f) heading = std::atan2(dx, dz);
+  walkPhase += dt * (2.0f + walkSpeed * 2.2f);
+
+  // Jump: a short hop with gravity, so the JUMP button does something.
+  if (in.jump && jumpY <= 0.001f) jumpV = 4.4f;
+  jumpV -= 12.5f * dt;
+  jumpY += jumpV * dt;
+  if (jumpY <= 0.0f) {
+    jumpY = 0.0f;
+    jumpV = 0.0f;
+  }
+
+  // Keep the player inside the mapped city.
+  px = clampf(px, map.minX + 3.0f, map.maxX - 3.0f);
+  pz = clampf(pz, map.minZ + 3.0f, map.maxZ - 3.0f);
+  collideOnFoot();
+}
+
+void Game::collideOnFoot() {
+  const float radius = 0.42f;
+  for (int pass = 0; pass < 2; pass++) {
+    map.grid.query(px, pz, radius + 4.0f, [&](uint32_t index) {
+      float dx = 0, dz = 0;
+      if (pushCircleOutOfPolygon(map, map.buildings[index], px, pz, radius, &dx, &dz)) {
+        px += dx;
+        pz += dz;
+      }
+    });
+  }
+  // Cars push the walker aside instead of driving through him.
+  for (TrafficCar& c : traffic) {
+    const VehicleDims d = vehicleDims(c.model);
+    const float dx = px - c.x, dz = pz - c.z;
+    const float minD = d.width * 0.5f + radius + 0.55f;
+    const float d2 = dx * dx + dz * dz;
+    if (d2 > minD * minD || d2 < 1e-6f) continue;
+    const float dd = std::sqrt(d2);
+    const float push = minD - dd;
+    px += dx / dd * push;
+    pz += dz / dd * push;
+  }
+}
+
 void Game::update(float dt, const InputState& in) {
   if (dt <= 0.0f) return;
   if (dt > 0.05f) dt = 0.05f;
   elapsed += dt;
+
+  timeOfDay += dt * (24.0f / 1440.0f);   // one game day per 24 real minutes
+  if (timeOfDay >= 24.0f) timeOfDay -= 24.0f;
+
+  // On foot: walk, run, jump, then bring the camera down to head height.
+  if (onFoot || in.exitCar) {
+    if (in.exitCar) exitCar();
+    updateOnFoot(dt, in);
+    updateTraffic(dt);
+    updatePeds(dt);
+    updatePlanes(dt);
+
+    const float fwdX = std::sin(camYaw), fwdZ = std::cos(camYaw);
+    const float back = 5.8f;
+    const float wantX = px - fwdX * back;
+    const float wantZ = pz - fwdZ * back;
+    const float k = clampf(dt * 6.0f, 0.0f, 1.0f);
+    camX = lerpf(camX, wantX, k);
+    camZ = lerpf(camZ, wantZ, k);
+    camY = lerpf(camY, 2.75f + jumpY, clampf(dt * 4.0f, 0.0f, 1.0f));
+    for (int i = 0; i < 12 && cameraBlocked(camX, camZ); i++) {
+      camX = lerpf(camX, px, 0.34f);
+      camZ = lerpf(camZ, pz, 0.34f);
+      camY = lerpf(camY, 3.6f, 0.30f);
+    }
+    camYaw += angleDelta(camYaw, heading) * clampf(dt * 3.0f, 0.0f, 1.0f);
+    camFov = lerpf(camFov, 0.98f, clampf(dt * 2.0f, 0.0f, 1.0f));
+    return;
+  }
 
   steerSmooth = approach(steerSmooth, clampf(in.steer, -1.0f, 1.0f), dt * 7.0f);
 
@@ -480,17 +732,25 @@ void Game::update(float dt, const InputState& in) {
   heading += steerSmooth * turnRate * dt;
 
   const float fwdX = std::sin(heading), fwdZ = std::cos(heading);
+  const float prevX = px, prevZ = pz;
   px += fwdX * speed * dt;
   pz += fwdZ * speed * dt;
   distanceDriven += sp * dt;
+  // A car cannot drive into the river: stop it at the bank and let it reverse.
+  if (inWater(px, pz)) {
+    px = prevX;
+    pz = prevZ;
+    speed = -std::fabs(speed) * 0.25f;
+  }
 
-  timeOfDay += dt * (24.0f / 1440.0f);   // one game day per 24 real minutes
-  if (timeOfDay >= 24.0f) timeOfDay -= 24.0f;
   collidePlayer();
   collideTraffic();
   updateTraffic(dt);
   updatePeds(dt);
   updatePlanes(dt);
+  carX = px;
+  carZ = pz;
+  carHeading = heading;
 
   // Chase camera: close and low, like a third-person driving game.
   const float back = 8.2f + sp * 0.07f;

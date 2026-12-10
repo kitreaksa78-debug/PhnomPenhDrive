@@ -339,7 +339,7 @@ def cook(record, out_dir, tex_size):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tex", type=int, default=384, help="texture edge in pixels")
+    ap.add_argument("--tex", type=int, default=512, help="texture edge in pixels")
     ap.add_argument("--out", default=OUT_DIR)
     args = ap.parse_args()
 

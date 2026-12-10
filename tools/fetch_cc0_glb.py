@@ -43,19 +43,19 @@ LICENSE = "CC0 1.0"
 KINDS = [
     {
         "kind": "shop",
-        "quota": 10,
+        "quota": 22,
         "pins": ["asian-shophouse-row", "vietnamese-tube-house"],
         "match": r"shophouse|shop-row|tube-house|storefront|shop\b|store\b",
     },
     {
         "kind": "house",
-        "quota": 10,
+        "quota": 60,
         "pins": ["vietnamese-country-house", "two-storey-house"],
         "match": r"country-house|two-storey|suburban-house|villa\b|townhouse|house\b",
     },
     {
         "kind": "apartment",
-        "quota": 8,
+        "quota": 11,
         "pins": ["art-deco-apartment-building"],
         "match": r"apartment|condo|residential-block|block-of-flats",
     },
@@ -67,7 +67,7 @@ KINDS = [
     },
     {
         "kind": "temple",
-        "quota": 4,
+        "quota": 20,
         "pins": ["angkor-wat-temple", "bayon-temple-face-tower"],
         "match": r"pagoda|khmer|angkor|wat-au|temple|shrine",
     },
@@ -79,7 +79,7 @@ KINDS = [
     },
     {
         "kind": "school",
-        "quota": 4,
+        "quota": 8,
         "pins": ["village-school-building"],
         "match": r"school|university|library|campus",
     },
@@ -254,6 +254,7 @@ def main():
     ap.add_argument("--catalog", default="", help="use a local catalog.json")
     ap.add_argument("--offline", action="store_true", help="skip downloads")
     ap.add_argument("--list", action="store_true", help="only print the picks")
+    ap.add_argument("--jobs", type=int, default=12, help="parallel downloads")
     args = ap.parse_args()
 
     catalog = load_catalog(args.catalog or None)
@@ -272,22 +273,41 @@ def main():
 
     os.makedirs(OUT_DIR, exist_ok=True)
     records = []
+
+    # Download several models at once: 150 files over one connection is slow.
+    todo = []
+    for kind, rec in chosen:
+        path = os.path.join(OUT_DIR, rec["slug"] + ".glb")
+        if os.path.exists(path) and check_glb(path):
+            continue
+        if args.offline:
+            log("  skip (offline, not on disk): %s" % rec["slug"])
+            continue
+        todo.append((rec["slug"], path, rec["glbUrl"]))
+
+    def grab(item):
+        slug, path, url = item
+        log("  download %s" % slug)
+        data = http_get(url)
+        tmp = path + ".part"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+        if not check_glb(path):
+            raise RuntimeError("ERROR: %s is not a valid GLB" % path)
+        return path
+
+    if todo:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            list(pool.map(grab, todo))
+
     for kind, rec in chosen:
         slug = rec["slug"]
         path = os.path.join(OUT_DIR, slug + ".glb")
-        ok = os.path.exists(path) and check_glb(path)
-        if not ok and args.offline:
-            log("  skip (offline, not on disk): %s" % slug)
+        if not (os.path.exists(path) and check_glb(path)):
+            log("  skip (not on disk): %s" % slug)
             continue
-        if not ok:
-            log("  download %s (%d KB)" % (slug, (rec.get("glbBytes") or 0) // 1024))
-            data = http_get(rec["glbUrl"])
-            tmp = path + ".part"
-            with open(tmp, "wb") as f:
-                f.write(data)
-            os.replace(tmp, path)
-            if not check_glb(path):
-                raise SystemExit("ERROR: %s is not a valid GLB" % path)
         entry = {
             "kind": kind,
             "slug": slug,

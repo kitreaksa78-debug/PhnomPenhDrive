@@ -137,7 +137,8 @@ int main(int argc, char** argv) {
     game.worldFromLatLon(lat, lon, &wx, &wz);
     float rx = wx, rz = wz, rh = wantHeading;
     const bool onRoad = game.map.nearestRoadPoint(wx, wz, 300.0f, &rx, &rz, &rh);
-    if (onRoad) { wx = rx; wz = rz; }
+    // PP_EXACT=1 keeps the exact coordinate (used to stand in the river).
+    if (onRoad && !getenv("PP_EXACT")) { wx = rx; wz = rz; }
     game.resetPlayer(wx, wz, wantHeading);
     game.respawnActors();
     printf("landmark lat %.5f lon %.5f -> %.1f,%.1f (road %s, %.1f m away)\n", lat, lon,
@@ -216,6 +217,31 @@ int main(int argc, char** argv) {
   if (err != GL_NO_ERROR) printf("GL ERROR 0x%x\n", err);
 
   std::vector<uint8_t> pixels(static_cast<size_t>(WIDTH) * HEIGHT * 4);
+  // PP_ONFOOT=1: step out of the car, walk and draw the on-foot HUD.
+  if (getenv("PP_ONFOOT")) {
+    in.throttle = 0.0f;
+    in.steer = 0.0f;
+    in.exitCar = true;
+    game.update(1.0f / 60.0f, in);
+    in.exitCar = false;
+    in.moveX = 0.25f;
+    in.moveZ = 1.0f;
+    in.run = true;
+    for (int i = 0; i < 80; i++) {
+      game.update(1.0f / 60.0f, in);
+      hud.onFoot = game.onFoot;
+      hud.swimming = game.swimming;
+      hud.moveX = in.moveX;
+      hud.moveZ = in.moveZ;
+      hud.runHeld = true;
+      hud.gasHeld = false;
+      renderer.draw(game, hud, 9.0f + i / 60.0f);
+    }
+    printf("on foot: %d swim %d at %.1f,%.1f (car %.1f,%.1f) peds %zu traffic %zu\n",
+           game.onFoot ? 1 : 0, game.swimming ? 1 : 0, game.px, game.pz, game.carX,
+           game.carZ, game.peds.size(), game.traffic.size());
+  }
+
   glBindFramebuffer(GL_FRAMEBUFFER, fbo);
   glPixelStorei(GL_PACK_ALIGNMENT, 1);
   glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());

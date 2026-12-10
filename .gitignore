@@ -6,3 +6,6 @@ build/
 assets_src/cc0/*.glb
 assets_src/cc0/manifest.json
 assets_src/cc0/*.part
+
+# Cooked CC0 models: rebuilt by the build (fetch + cook), not committed.
+app/src/main/assets/models/city/

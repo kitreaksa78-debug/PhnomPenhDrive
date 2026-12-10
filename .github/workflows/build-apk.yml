@@ -33,12 +33,28 @@ jobs:
       - name: Python tools
         run: python3 -m pip install --quiet pillow numpy
 
-      - name: Download CC0 GLB building models
+      # The models do not change between builds, so keep the downloads and the
+      # catalogue between runs. A cached run skips ~380 MB of network traffic.
+      - name: Cache CC0 downloads and catalogue
+        uses: actions/cache@v4
+        with:
+          path: |
+            assets_src/cc0
+            ~/.cache/ppdrive
+          key: cc0-glb-v2-${{ hashFiles('tools/fetch_cc0_glb.py', 'tools/build_glb_pack.py') }}
+          restore-keys: cc0-glb-v2-
+
+      - name: Download CC0 GLB buildings, cars and motorbikes
         run: |
-          python3 tools/fetch_cc0_glb.py
+          mkdir -p ~/.cache/ppdrive
+          if [ ! -s ~/.cache/ppdrive/catalog.json ]; then
+            curl -fsSL -o ~/.cache/ppdrive/catalog.json \
+              https://raw.githubusercontent.com/mintdotgg/free-3d-models/main/catalog.json
+          fi
+          time python3 tools/fetch_cc0_glb.py --catalog ~/.cache/ppdrive/catalog.json --jobs 16
           test -s assets_src/cc0/manifest.json
-          test "$(find assets_src/cc0 -maxdepth 1 -name '*.glb' | wc -l)" -ge 5
-          ls -lh assets_src/cc0
+          test "$(find assets_src/cc0 -maxdepth 1 -name '*.glb' | wc -l)" -ge 100
+          du -sh assets_src/cc0
 
       - name: Cook GLBs into engine meshes
         run: |

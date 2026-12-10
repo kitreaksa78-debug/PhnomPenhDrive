@@ -25,6 +25,13 @@ struct InputState {
   float throttle = 0.0f;   //  0 .. +1
   float brake = 0.0f;      //  0 .. +1
   bool handbrake = false;
+  // On-foot controls (see Game::onFoot).
+  float moveX = 0.0f;      // -1 left .. +1 right
+  float moveZ = 0.0f;      // -1 back .. +1 forward
+  bool run = false;
+  bool jump = false;       // one frame of jump request
+  bool enterCar = false;   // one frame of "get in" request
+  bool exitCar = false;    // one frame of "get out" request
 };
 
 struct TrafficCar {
@@ -75,6 +82,18 @@ class Game {
   float camYaw = 0.0f;
   float camFov = 1.02f;
 
+  // On foot: the player walks, runs and jumps. The car stays where it was
+  // parked (carX/carZ/carHeading) until the player gets in again.
+  bool onFoot = false;
+  float walkSpeed = 0.0f;     // m/s, for the walk animation and the camera
+  float walkPhase = 0.0f;     // leg animation phase
+  float jumpY = 0.0f;         // height above the ground, metres
+  float jumpV = 0.0f;
+  bool swimming = false;      // true while the feet are in the river or a lake
+  bool inWater(float x, float z) const;
+  int playerVariant = 23;     // pedestrian mesh used for the player
+  float carX = 0.0f, carZ = 0.0f, carHeading = 0.0f;
+
   float elapsed = 0.0f;
   float timeOfDay = 16.4f;   // hours, advances as the game runs
   float distanceDriven = 0.0f;
@@ -86,6 +105,12 @@ class Game {
   bool init(const uint8_t* mapBytes, size_t size);
   void update(float dt, const InputState& in);
   void resetPlayer(float x, float z, float newHeading);
+  // Get out of the car beside it, and get back in (or into the car next to
+  // the player on foot). Both keep the game running: nothing is deleted.
+  void exitCar();
+  bool enterCar();
+  // Distance from the player to the nearest car the player can get into.
+  float nearestCarDistance() const;
   // Move traffic, people and planes to the current player position. Used when
   // the player is teleported (map check tool, fast travel).
   void respawnActors();
@@ -122,6 +147,9 @@ class Game {
   bool sampleRoad(uint32_t road, float s, float* x, float* z, float* heading) const;
   void collidePlayer();
   void collideTraffic();
+  void separateTraffic();
+  void updateOnFoot(float dt, const InputState& in);
+  void collideOnFoot();
 };
 
 }  // namespace pp

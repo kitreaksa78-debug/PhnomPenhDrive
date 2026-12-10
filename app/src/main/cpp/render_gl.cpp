@@ -1794,7 +1794,7 @@ void Renderer::buildActorInstances(const Game& game) {
     pal.paint[0] = 0.95f;
     pal.paint[1] = 0.38f;
     pal.paint[2] = 0.02f;
-    push(game.model, actorMatrix(game.px, 0.0f, game.pz, game.heading), pal,
+    push(game.model, actorMatrix(game.carX, 0.0f, game.carZ, game.carHeading), pal,
          wrap(game.distanceDriven / sp.wheelR));
   }
   for (size_t ci = 0; ci < game.traffic.size(); ci++) {
@@ -1813,6 +1813,14 @@ void Renderer::buildActorInstances(const Game& game) {
     if (dx * dx + dz * dz > 190.0f * 190.0f) continue;
     push(kVehicleVariants + p.variant, actorMatrix(p.x, 0.0f, p.z, p.heading),
          pedPalette(p.variant), p.phase);
+  }
+
+  // The player on foot: a pedestrian mesh that walks, runs and jumps.
+  if (game.onFoot) {
+    const int v = game.playerVariant % kPedVariants;
+    const float y = game.swimming ? -0.45f : game.jumpY;
+    push(kVehicleVariants + v, actorMatrix(game.px, y, game.pz, game.heading),
+         pedPalette(v), game.walkPhase);
   }
 
   // Airliners circling the city.
@@ -2420,8 +2428,8 @@ void Renderer::buildImportedInstances(const Game& game) {
     int m = find(nm ? nm : "sedan");
     if (m < 0) m = 0;
     const float scale = imported_[m].length / imported_[m].meshLength;
-    importedInst_.push_back(
-        {m, game.px, -imported_[m].meshMinY * scale, game.pz, game.heading, scale});
+    importedInst_.push_back({m, game.carX, -imported_[m].meshMinY * scale, game.carZ,
+                             game.carHeading, scale});
     playerImported_ = true;
   }
   // Nearby traffic: a real car or motorbike mesh picked from the pool, so the
@@ -3381,6 +3389,68 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
     return;
   }
 
+  if (hud.onFoot) {
+    // ---------------- walk stick (bottom left) ----------------
+    const float wx0 = -ax + 0.30f, wy0 = 0.06f, wr0 = 0.185f;
+    disc(wx0, wy0, wr0, 0.10f, 0.11f, 0.13f, 0.42f, 22);
+    arc(wx0, wy0, wr0 * 0.90f, wr0, 0.0f, 6.2831853f, 0.75f, 0.78f, 0.82f, 0.55f);
+    const bool moving = std::fabs(hud.moveX) > 0.05f || std::fabs(hud.moveZ) > 0.05f;
+    disc(wx0 + hud.moveX * wr0 * 0.46f, wy0 + hud.moveZ * wr0 * 0.46f, wr0 * 0.42f,
+         moving ? 0.86f : 0.62f, moving ? 0.88f : 0.66f, moving ? 0.92f : 0.70f, 0.72f,
+         18);
+    tri(wx0, wy0 + wr0 * 0.76f, wx0 - wr0 * 0.17f, wy0 + wr0 * 0.52f, wx0 + wr0 * 0.17f,
+        wy0 + wr0 * 0.52f, 0.95f, 0.96f, 0.98f, 0.85f);
+    tri(wx0, wy0 - wr0 * 0.76f, wx0 - wr0 * 0.17f, wy0 - wr0 * 0.52f, wx0 + wr0 * 0.17f,
+        wy0 - wr0 * 0.52f, 0.95f, 0.96f, 0.98f, 0.85f);
+    tri(wx0 - wr0 * 0.76f, wy0, wx0 - wr0 * 0.52f, wy0 + wr0 * 0.17f, wx0 - wr0 * 0.52f,
+        wy0 - wr0 * 0.17f, 0.95f, 0.96f, 0.98f, 0.85f);
+    tri(wx0 + wr0 * 0.76f, wy0, wx0 + wr0 * 0.52f, wy0 + wr0 * 0.17f, wx0 + wr0 * 0.52f,
+        wy0 - wr0 * 0.17f, 0.95f, 0.96f, 0.98f, 0.85f);
+    text(hud.swimming ? "SWIM" : "WALK", wx0 - textWidth(hud.swimming ? "SWIM" : "WALK", 0.0066f) * 0.5f,
+         wy0 - wr0 - 0.045f, 0.0066f, 0.95f, 0.96f, 0.98f, 0.95f);
+
+    // ---------------- ENTER CAR ----------------
+    const float ex = ax - 0.30f, ey = -0.12f, er = 0.14f;
+    disc(ex, ey, er, hud.enterHeld ? 0.30f : 0.13f, hud.enterHeld ? 0.62f : 0.16f,
+         hud.enterHeld ? 0.42f : 0.18f, 0.72f, 22);
+    arc(ex, ey, er * 0.87f, er, 0.0f, 6.2831853f, 0.90f, 0.93f, 0.96f, 0.60f);
+    quad(ex - er * 0.62f, ey - er * 0.34f, er * 1.24f, er * 0.36f, 1, 1, 1, 0.92f);
+    quad(ex - er * 0.46f, ey + er * 0.06f, er * 0.92f, er * 0.30f, 1, 1, 1, 0.92f);
+    disc(ex - er * 0.44f, ey - er * 0.42f, er * 0.16f, 0.06f, 0.07f, 0.08f, 0.9f, 10);
+    disc(ex + er * 0.44f, ey - er * 0.42f, er * 0.16f, 0.06f, 0.07f, 0.08f, 0.9f, 10);
+    text("ENTER CAR", ex - textWidth("ENTER CAR", 0.0058f) * 0.5f, ey - er - 0.036f, 0.0058f,
+         0.96f, 0.97f, 0.98f, 0.95f);
+
+    // ---------------- JUMP ----------------
+    const float jx = ax - 0.30f, jy = -0.52f, jr = 0.13f;
+    disc(jx, jy, jr, hud.jumpHeld ? 0.30f : 0.13f, hud.jumpHeld ? 0.62f : 0.15f,
+         hud.jumpHeld ? 0.42f : 0.17f, 0.70f, 22);
+    arc(jx, jy, jr * 0.87f, jr, 0.0f, 6.2831853f, 0.90f, 0.93f, 0.96f, 0.55f);
+    // A small stick figure.
+    disc(jx, jy + jr * 0.42f, jr * 0.15f, 1, 1, 1, 0.92f, 12);
+    quad(jx - jr * 0.05f, jy - jr * 0.18f, jr * 0.10f, jr * 0.58f, 1, 1, 1, 0.92f);
+    quad(jx - jr * 0.36f, jy + jr * 0.12f, jr * 0.72f, jr * 0.10f, 1, 1, 1, 0.92f);
+    text("JUMP", jx - textWidth("JUMP", 0.0058f) * 0.5f, jy - jr - 0.034f, 0.0058f, 0.96f,
+         0.97f, 0.98f, 0.95f);
+
+    // ---------------- RUN ----------------
+    const float rx3 = ax - 0.66f, ry3 = -0.70f, rr3 = 0.13f;
+    disc(rx3, ry3, rr3, hud.runHeld ? 0.30f : 0.13f, hud.runHeld ? 0.62f : 0.15f,
+         hud.runHeld ? 0.42f : 0.17f, 0.70f, 22);
+    arc(rx3, ry3, rr3 * 0.87f, rr3, 0.0f, 6.2831853f, 0.90f, 0.93f, 0.96f, 0.55f);
+    disc(rx3 - rr3 * 0.10f, ry3 + rr3 * 0.44f, rr3 * 0.15f, 1, 1, 1, 0.92f, 12);
+    quad(rx3 - rr3 * 0.16f, ry3 - rr3 * 0.20f, rr3 * 0.12f, rr3 * 0.62f, 1, 1, 1, 0.92f);
+    quad(rx3 + rr3 * 0.02f, ry3 - rr3 * 0.42f, rr3 * 0.34f, rr3 * 0.10f, 1, 1, 1, 0.92f);
+    text("RUN", rx3 - textWidth("RUN", 0.0058f) * 0.5f, ry3 - rr3 - 0.034f, 0.0058f, 0.96f,
+         0.97f, 0.98f, 0.95f);
+
+    if (hud.swimming) {
+      text("SWIMMING", -textWidth("SWIMMING", 0.0080f) * 0.5f, 0.60f, 0.0080f, 0.62f, 0.86f,
+           1.0f, 0.95f);
+    }
+    return;
+  }
+
   // ---------------- speedometer (bottom left) ----------------
   const float kmh = std::fabs(game.speedKmh());
   const float frac = clampf(kmh / 160.0f, 0.0f, 1.0f);
@@ -3473,6 +3543,8 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
   arc(cx2, cy2, cr2 * 0.86f, cr2, 0.0f, 6.2831853f, 0.90f, 0.92f, 0.95f, 0.55f);
   quad(cx2 - cr2 * 0.55f, cy2 - cr2 * 0.30f, cr2 * 1.10f, cr2 * 0.34f, 1, 1, 1, 0.9f);
   quad(cx2 - cr2 * 0.40f, cy2 + cr2 * 0.04f, cr2 * 0.80f, cr2 * 0.26f, 1, 1, 1, 0.9f);
+  text("EXIT", cx2 - textWidth("EXIT", 0.0058f) * 0.5f, cy2 - cr2 - 0.034f, 0.0058f, 0.96f,
+       0.97f, 0.98f, 0.95f);
 
   // ---------------- minimap frame + label (top left) ----------------
   const int mmPixels = static_cast<int>(std::min(width_, height_) * 0.30f);

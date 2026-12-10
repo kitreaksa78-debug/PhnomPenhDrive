@@ -109,6 +109,10 @@ struct AppState {
 
   float steer = 0.0f;
   bool gas = false, brake = false;
+  float moveX = 0.0f, moveZ = 0.0f;
+  bool runHeld = false, jumpHeld = false, enterHeld = false;
+  // One-frame requests, cleared after the next update.
+  bool enterCar = false, exitCar = false, jumpPressed = false;
   double startTime = 0.0;
 };
 
@@ -309,13 +313,65 @@ int32_t handleInput(android_app* app, AInputEvent* event) {
     }
   }
 
-  float steer = 0.0f;
-  bool gas = false, brake = false;
+  // Touch helpers: the HUD is drawn in units of screen height, so a button at
+  // (bx, by) sits here in pixels.
+  const float axH = w / h;
+  auto hudX = [&](float hx) { return w * 0.5f + hx * (h * 0.5f); };
+  auto hudY = [&](float hy) { return h * 0.5f - hy * (h * 0.5f); };
+  struct Btn {
+    float x, y, r;
+  };
+  Btn btns[3];
+  int nbtn = 0;
+  const bool onFoot = g.game.onFoot;
+  if (onFoot) {
+    btns[nbtn++] = {hudX(axH - 0.30f), hudY(-0.12f), 0.14f * h * 0.5f};   // enter car
+    btns[nbtn++] = {hudX(axH - 0.30f), hudY(-0.52f), 0.13f * h * 0.5f};   // jump
+    btns[nbtn++] = {hudX(axH - 0.66f), hudY(-0.70f), 0.13f * h * 0.5f};   // run
+  } else {
+    btns[nbtn++] = {hudX(axH - 0.30f), hudY(-0.16f), 0.115f * h * 0.5f};  // exit car
+  }
+  auto hitButton = [&](float x, float y) {
+    for (int b = 0; b < nbtn; b++) {
+      const float dx = x - btns[b].x, dy = y - btns[b].y;
+      if (dx * dx + dy * dy <= btns[b].r * btns[b].r * 1.25f) return b;
+    }
+    return -1;
+  };
+
+  float steer = 0.0f, moveX = 0.0f, moveZ = 0.0f;
+  bool gas = false, brake = false, run = false, enter = false, jump = false;
   for (int32_t i = 0; i < count; i++) {
     if (masked == AMOTION_EVENT_ACTION_POINTER_UP && i == index) continue;
     const float x = AMotionEvent_getX(event, i);
     const float y = AMotionEvent_getY(event, i);
-    if (x < w * 0.45f) {
+    const int b = hitButton(x, y);
+    if (b >= 0) {
+      if (b == 0) {
+        // Car button: get in on foot, get out while driving.
+        if (masked == AMOTION_EVENT_ACTION_DOWN || masked == AMOTION_EVENT_ACTION_POINTER_DOWN) {
+          g.enterCar = true;
+          g.exitCar = true;
+        }
+        g.enterHeld = true;
+      } else if (b == 1) {
+        if (masked == AMOTION_EVENT_ACTION_DOWN || masked == AMOTION_EVENT_ACTION_POINTER_DOWN) {
+          g.jumpPressed = true;
+        }
+        g.jumpHeld = true;
+      } else if (b == 2) {
+        run = true;
+        g.runHeld = true;
+      }
+      continue;
+    }
+    if (onFoot) {
+      // Left half of the screen is the walk stick.
+      if (x < w * 0.55f) {
+        moveX = pp::clampf((x - w * 0.20f) / (w * 0.16f), -1.0f, 1.0f);
+        moveZ = pp::clampf((h * 0.47f - y) / (h * 0.20f), -1.0f, 1.0f);
+      }
+    } else if (x < w * 0.45f) {
       steer = pp::clampf((x - w * 0.20f) / (w * 0.18f), -1.0f, 1.0f);
     } else if (x > w * 0.55f) {
       if (y > h * 0.55f) gas = true;
@@ -326,10 +382,19 @@ int32_t handleInput(android_app* app, AInputEvent* event) {
     steer = 0.0f;
     gas = false;
     brake = false;
+    run = false;
+    moveX = 0.0f;
+    moveZ = 0.0f;
+    g.enterHeld = false;
+    g.jumpHeld = false;
+    g.runHeld = false;
   }
   g.steer = steer;
   g.gas = gas;
   g.brake = brake;
+  g.moveX = moveX;
+  g.moveZ = moveZ;
+  g.runHeld = run;
   return 1;
 }
 
@@ -387,18 +452,36 @@ void android_main(android_app* app) {
     if (dt > 0.1f) dt = 0.1f;
     if (dt < 0.0f) dt = 0.0f;
 
-    // The car does not drive while the map is open.
+    // Nothing moves while the whole city map is open.
+    const bool mapOpen = g.hud.fullMap;
     pp::InputState in;
-    in.steer = g.hud.fullMap ? 0.0f : g.steer;
-    in.throttle = (!g.hud.fullMap && g.gas) ? 1.0f : 0.0f;
-    in.brake = (!g.hud.fullMap && g.brake) ? 1.0f : 0.0f;
+    in.steer = mapOpen ? 0.0f : g.steer;
+    in.throttle = (!mapOpen && g.gas) ? 1.0f : 0.0f;
+    in.brake = (!mapOpen && g.brake) ? 1.0f : 0.0f;
+    in.moveX = mapOpen ? 0.0f : g.moveX;
+    in.moveZ = mapOpen ? 0.0f : g.moveZ;
+    in.run = !mapOpen && g.runHeld;
+    in.jump = !mapOpen && g.jumpPressed;
+    in.enterCar = !mapOpen && g.game.onFoot && g.enterCar;
+    in.exitCar = !mapOpen && !g.game.onFoot && g.exitCar;
     g.game.update(dt, in);
+    g.enterCar = false;
+    g.exitCar = false;
+    g.jumpPressed = false;
 
     g.hud.steer = g.game.steerSmooth;
     g.hud.throttle = in.throttle;
     g.hud.brake = in.brake;
     g.hud.gasHeld = g.gas;
     g.hud.brakeHeld = g.brake;
+    g.hud.onFoot = g.game.onFoot;
+    g.hud.swimming = g.game.swimming;
+    g.hud.nearCar = g.game.onFoot && g.game.nearestCarDistance() < 14.0f;
+    g.hud.moveX = g.moveX;
+    g.hud.moveZ = g.moveZ;
+    g.hud.enterHeld = g.enterHeld;
+    g.hud.jumpHeld = g.jumpHeld;
+    g.hud.runHeld = g.runHeld;
 
     g.renderer.draw(g.game, g.hud, static_cast<float>(now - g.startTime));
     if (g.frameCount < 3) {
