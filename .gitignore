@@ -1,6 +1,7 @@
 build/
 *.apk
-!PhnomPenhDrive.apk
+# The APK is published as a GitHub Release asset (it is over the 100 MB
+# limit for a file in the repository).
 
 # Raw CC0 GLB downloads: fetched and cooked during the build (see tools/).
 assets_src/cc0/*.glb
