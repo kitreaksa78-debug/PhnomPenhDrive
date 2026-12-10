@@ -27,6 +27,22 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
 
+      - name: Validate Android launcher and activity declarations
+        shell: bash
+        run: |
+          set -euo pipefail
+          MAIN_COUNT="$(grep -R -E '^[[:space:]]*(public[[:space:]]+|internal[[:space:]]+)?class[[:space:]]+MainActivity([[:space:]]|:|\\()' app/src/main/java --include='*.kt' | wc -l)"
+          if [ "$MAIN_COUNT" -ne 1 ]; then
+            echo "::error::Expected exactly one Kotlin MainActivity declaration, found $MAIN_COUNT"
+            grep -R -n -E 'class[[:space:]]+MainActivity' app/src/main/java --include='*.kt' || true
+            exit 1
+          fi
+          grep -q 'android:name=".MainActivity"' app/src/main/AndroidManifest.xml || {
+            echo "::error::Launcher activity must resolve to .MainActivity"
+            exit 1
+          }
+          echo "Launcher check passed: one MainActivity and manifest points to .MainActivity."
+
       - name: Create release signing key for CI
         run: |
           keytool -genkeypair -v \
