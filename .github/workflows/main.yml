@@ -1,0 +1,113 @@
+name: Build Hh Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Create release signing key for CI
+        run: |
+          keytool -genkeypair -v \
+            -keystore "$GITHUB_WORKSPACE/debug.keystore" \
+            -storepass android -keypass android \
+            -alias androiddebugkey \
+            -dname "CN=Android Debug,O=Android,C=US" \
+            -keyalg RSA -keysize 2048 -validity 10000
+
+
+      - name: Install GLB conversion tools
+        run: python3 -m pip install --disable-pip-version-check numpy trimesh fast-simplification
+
+      - name: Download Mint GLB models and convert for the game renderer
+        run: |
+          python3 tools/fetch_mint_glb.py
+          python3 tools/convert_mint_glb.py
+          test -s app/src/main/assets/human_pack.pppack
+          test -s app/src/main/assets/vehicle_pack.pppack
+          test -s app/src/main/assets/models/mint/manifest.json
+          test "$(find app/src/main/assets/models/mint -maxdepth 1 -name '*.glb' | wc -l)" -ge 2
+          echo "Downloaded GLB source assets and generated runtime meshes:"
+          ls -lh app/src/main/assets/models/mint/
+
+      - name: Build release APK
+        run: ./gradlew --no-daemon --stacktrace assembleRelease
+
+
+      - name: Verify APK contains downloaded GLB assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' | head -n 1)"
+          if [[ -z "$APK" ]]; then
+            echo "::error::Release APK not found"
+            exit 1
+          fi
+
+          python3 - "$APK" <<'PY'
+          import json, sys, zipfile
+          apk = sys.argv[1]
+          prefix = "assets/models/mint/"
+          with zipfile.ZipFile(apk) as z:
+              names = set(z.namelist())
+              manifest_path = prefix + "manifest.json"
+              if manifest_path not in names:
+                  raise SystemExit(f"ERROR: {manifest_path} missing from APK")
+              manifest = json.loads(z.read(manifest_path).decode("utf-8"))
+              checked = []
+              for group in ("people", "vehicles"):
+                  records = manifest.get(group) or []
+                  if not records:
+                      raise SystemExit(f"ERROR: manifest has no {group} records")
+                  for rec in records:
+                      rel = rec.get("file")
+                      if not isinstance(rel, str) or not rel:
+                          raise SystemExit(f"ERROR: invalid manifest record: {rec!r}")
+                      rel = rel.removeprefix("models/mint/")
+                      entry = prefix + rel
+                      if entry not in names:
+                          raise SystemExit(f"ERROR: manifest GLB missing from APK: {entry}")
+                      if not entry.lower().endswith(".glb") or z.getinfo(entry).file_size < 20:
+                          raise SystemExit(f"ERROR: invalid GLB entry: {entry}")
+                      with z.open(entry) as f:
+                          if f.read(4) != b"glTF":
+                              raise SystemExit(f"ERROR: invalid GLB signature: {entry}")
+                      checked.append(entry)
+              print("Verified GLB assets inside APK:")
+              for item in checked:
+                  print(" -", item)
+              # Runtime-native geometry is required too: bundling GLB alone is not enough.
+              for native in ("assets/human_real.ppmesh", "assets/human_pack.pppack", "assets/vehicle_pack.pppack"):
+                  if native not in names or z.getinfo(native).file_size < 64:
+                      raise SystemExit(f"ERROR: runtime mesh missing/empty in APK: {native}")
+              print(f"SUCCESS: {len(checked)} GLBs plus native runtime meshes packaged.")
+          PY
+          ls -lh "$APK"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hh-release-APK
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error

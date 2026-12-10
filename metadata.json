@@ -1,0 +1,8 @@
+{
+  "name": "Phnom Penh Drive",
+  "description": "3D open-world driving and exploration across central Phnom Penh with real OpenStreetMap roads, landmarks, traffic, pedestrians, and Khmer radio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

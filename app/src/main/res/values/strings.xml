@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Phnom Penh Drive</string>
+    <string name="loading_city">Loading Phnom Penh…</string>
+    <string name="gps_open_maps">Google Maps</string>
+    <string name="gps_arrived">Arrived at destination</string>
+    <string name="gps_auto_walk">Auto</string>
+    <string name="gps_pause_walk">Pause</string>
+    <string name="gps_walk_mode">Walk</string>
+    <string name="gps_drive_mode">Drive</string>
+    <string name="gps_start_route">Start Route</string>
+    <string name="gps_teleport_pin">Go Here</string>
+    <string name="gps_street_view">Street View</string>
+    <string name="gps_close_map">Close Map</string>
+</resources>
