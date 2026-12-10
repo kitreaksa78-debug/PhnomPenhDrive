@@ -67,14 +67,15 @@ Each mint.gg model page states: "CC0 1.0 Universal - personal and commercial
 use, editing and redistribution with no attribution". The models are
 generic designs made by Mint, not scans of real vehicles.
 
-CC0 building meshes (v1.9)
+CC0 building, car and motorbike meshes (v2.0)
 --------------------------
 assets/models/city/ is cooked from CC0 1.0 models of mint.gg's free 3D
 catalogue, downloaded at build time by tools/fetch_cc0_glb.py.
-Current set:
-  asian-shophouse-row, vietnamese-tube-house, vietnamese-country-house,
-  two-storey-house, art-deco-apartment-building, art-deco-skyscraper,
-  angkor-wat-temple, bayon-temple-face-tower, covered-market-hall,
-  village-school-building, industrial-metal-warehouse
+Current set: 52 building models (one or more per building kind the map uses:
+shophouse, tube house, house, apartment block, office tower, temple, market,
+school, warehouse) listed in assets/models/city/manifest.txt, and 12 vehicles
+listed in assets/models/city/cars.txt (city cars, hatchback, SUV, van, pickup,
+sports car, minivan, tuk-tuk, two scooters and a motorcycle).
+The complete list of the last download is in assets_src/cc0/manifest.json.
 License: CC0 1.0 Universal (public domain), https://mint.gg/free-3d-models
 Map data (c) OpenStreetMap contributors, ODbL 1.0.

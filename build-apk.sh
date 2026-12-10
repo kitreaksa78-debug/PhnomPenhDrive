@@ -36,7 +36,7 @@ mkdir -p "$BUILD/java" "$BUILD/dex" "$BUILD/lib/arm64-v8a" "$BUILD/lib/armeabi-v
 LIB64="$BUILD/lib/arm64-v8a/lib$LIB.so"
 LIB32="$BUILD/lib/armeabi-v7a/lib$LIB.so"
 
-echo "[1/8] asset pipeline: CC0 GLB buildings"
+echo "[1/8] asset pipeline: CC0 GLB buildings, cars and motorbikes"
 # Same idea as the Hh project: the models are downloaded and cooked while the
 # APK is built, not at run time. tools/fetch_cc0_glb.py needs the network;
 # --offline reuses assets_src/cc0 when it is already there. If anything fails
@@ -47,6 +47,10 @@ if [ "${PP_SKIP_GLB:-0}" != "1" ] && command -v python3 >/dev/null 2>&1; then
 fi
 if [ ! -f app/src/main/assets/models/city/manifest.txt ]; then
   echo "missing app/src/main/assets/models/city/manifest.txt (run tools/fetch_cc0_glb.py then tools/build_glb_pack.py)" >&2
+  exit 1
+fi
+if [ ! -f app/src/main/assets/models/city/cars.txt ]; then
+  echo "missing app/src/main/assets/models/city/cars.txt (real cars and motorbikes)" >&2
   exit 1
 fi
 ls app/src/main/assets/models/city/*.ppmesh > /dev/null
@@ -74,12 +78,15 @@ tools/build_pbr.py. They are not photographs of real vehicles or people.
 The five car models in assets/models/ come from mint.gg under CC0 1.0
 (see assets/CREDITS.txt).
 
-CC0 GLB buildings
------------------
+CC0 GLB buildings, cars and motorbikes
+--------------------------------------
 The meshes in assets/models/city/ are cooked from CC0 1.0 models downloaded
 from mint.gg's free 3D catalogue at build time (tools/fetch_cc0_glb.py and
 tools/build_glb_pack.py). They are public domain; see assets_src/cc0 for the
 source list of the last download.
+
+manifest.txt lists the buildings. cars.txt lists the real cars and motorbikes
+that drive in traffic and park along the kerb.
 NOTE
 fi
 du -sh "$STAGE"
@@ -118,7 +125,7 @@ echo "[7/8] aapt2 link"
   --manifest app/src/main/AndroidManifest.xml \
   -A "$STAGE" \
   --min-sdk-version "$API" --target-sdk-version 34 \
-  --version-code 10 --version-name 1.9
+  --version-code 11 --version-name 2.0
 (cd "$BUILD" && zip -q base.apk classes.dex lib/arm64-v8a/lib$LIB.so lib/armeabi-v7a/lib$LIB.so)
 
 # Fail the build if the libraries are not at the path Android expects.

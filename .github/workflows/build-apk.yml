@@ -44,7 +44,8 @@ jobs:
         run: |
           python3 tools/build_glb_pack.py
           test -s app/src/main/assets/models/city/manifest.txt
-          test "$(find app/src/main/assets/models/city -name '*.ppmesh' | wc -l)" -ge 5
+          test -s app/src/main/assets/models/city/cars.txt
+          test "$(find app/src/main/assets/models/city -name '*.ppmesh' | wc -l)" -ge 20
           du -sh app/src/main/assets/models/city
 
       - name: Build APK
@@ -81,6 +82,22 @@ jobs:
               print("APK contains %d cooked CC0 building models:" % len(lines))
               for line in lines:
                   print("  -", line)
+
+              cars = "assets/models/city/cars.txt"
+              if cars not in names:
+                  raise SystemExit("ERROR: %s missing from the APK" % cars)
+              car_lines = [l for l in z.read(cars).decode().splitlines()
+                           if l.strip() and not l.startswith("#")]
+              if len(car_lines) < 5:
+                  raise SystemExit("ERROR: only %d cars in the APK" % len(car_lines))
+              for line in car_lines:
+                  name = line.split()[0]
+                  for suffix in ("", "_alb", "_orm", "_nrm"):
+                      entry = "assets/models/city/%s%s.%s" % (
+                          name, suffix, "ppmesh" if not suffix else "pptex")
+                      if entry not in names:
+                          raise SystemExit("ERROR: %s missing from the APK" % entry)
+              print("APK contains %d real cars and motorbikes" % len(car_lines))
           PY
           ls -lh "$APK"
 

@@ -225,6 +225,22 @@ def write_pptex(img, path, size):
         f.write(img.tobytes())
 
 
+def mesh_colour(alb, uv):
+    """Mean and spread of the albedo colour the mesh actually samples."""
+    img = alb.convert("RGB")
+    w, h = img.size
+    px = img.load()
+    n = len(uv)
+    step = max(1, n // 3000)
+    cols = []
+    for i in range(0, n, step):
+        u = int(uv[i, 0] * w) % w
+        v = int(uv[i, 1] * h) % h
+        cols.append(px[u, v])
+    arr = np.asarray(cols, dtype=np.float32)
+    return float(arr.mean()), float(arr.std())
+
+
 def material_maps(js, blob, material_index, tex_size):
     """Return (albedo, orm, normal) images for the model's first material."""
     mats = js.get("materials") or [{}]
@@ -268,15 +284,29 @@ def cook(record, out_dir, tex_size):
     if len(pos) > 65535 * 4:
         raise ValueError("%s has too many vertices (%d)" % (src, len(pos)))
 
+    is_vehicle = record["kind"] in ("car", "bike")
+    name = ("veh_%s" % record["slug"]) if is_vehicle else (
+        "city_%s_%s" % (record["kind"], record["slug"]))
+
+    lo, hi = pos.min(axis=0), pos.max(axis=0)
+    if is_vehicle and (hi[0] - lo[0]) > (hi[2] - lo[2]):
+        # Vehicles must face +Z, which is how the engine turns them along the
+        # road. Rotate the model when its longest side runs east-west.
+        x = pos[:, 0].copy()
+        pos[:, 0] = pos[:, 2]
+        pos[:, 2] = -x
+        nx = nrm[:, 0].copy()
+        nrm[:, 0] = nrm[:, 2]
+        nrm[:, 2] = -nx
+        lo, hi = pos.min(axis=0), pos.max(axis=0)
+
     # Put the model on the ground and centre its footprint on the origin, so
     # the game can drop it straight onto a building polygon.
-    lo, hi = pos.min(axis=0), pos.max(axis=0)
     pos = pos.copy()
     pos[:, 0] -= (lo[0] + hi[0]) * 0.5
     pos[:, 2] -= (lo[2] + hi[2]) * 0.5
     pos[:, 1] -= lo[1]
-
-    name = "city_%s_%s" % (record["kind"], record["slug"])
+    hi = pos.max(axis=0)
     mesh_path = os.path.join(out_dir, name + ".ppmesh")
     with open(mesh_path, "wb") as f:
         f.write(b"PPME0001")
@@ -286,6 +316,17 @@ def cook(record, out_dir, tex_size):
         f.write(idx.astype("<u4").tobytes())
 
     alb, orm, nrm_img = material_maps(js, blob, material, tex_size)
+    if not is_vehicle:
+        mean, spread = mesh_colour(alb, uv)
+        if mean > 214.0 and spread < 22.0:
+            # White cardboard massing models ("house model for school project")
+            # read as blank boxes in the game, so leave them out.
+            print("  skip %-46s untextured white mesh" % name)
+            for suffix in ('.ppmesh', '_alb.pptex', '_orm.pptex', '_nrm.pptex'):
+                p = os.path.join(out_dir, name + suffix)
+                if os.path.exists(p):
+                    os.remove(p)
+            raise ValueError("untextured white mesh")
     write_pptex(alb, os.path.join(out_dir, name + "_alb.pptex"), tex_size)
     write_pptex(orm, os.path.join(out_dir, name + "_orm.pptex"), tex_size)
     write_pptex(nrm_img, os.path.join(out_dir, name + "_nrm.pptex"), tex_size)
@@ -298,7 +339,7 @@ def cook(record, out_dir, tex_size):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tex", type=int, default=256, help="texture edge in pixels")
+    ap.add_argument("--tex", type=int, default=384, help="texture edge in pixels")
     ap.add_argument("--out", default=OUT_DIR)
     args = ap.parse_args()
 
@@ -317,14 +358,18 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     print("cooking %d CC0 GLB models into %s" % (len(records), args.out))
     lines = []
+    cars = []
     for rec in records:
         try:
             name, kind = cook(rec, args.out, args.tex)
         except Exception as exc:
             print("  FAILED %s: %s" % (rec.get("slug"), exc), file=sys.stderr)
             continue
-        lines.append("%s %s" % (name, kind))
-    if not lines:
+        if kind in ("car", "bike"):
+            cars.append("%s %.2f\n" % (name, rec.get("length") or 4.5))
+        else:
+            lines.append("%s %s" % (name, kind))
+    if not lines and not cars:
         print("ERROR: no model was cooked", file=sys.stderr)
         return 1
 
@@ -332,10 +377,14 @@ def main():
         f.write("# name kind   (cooked from CC0 GLB by tools/build_glb_pack.py)\n")
         for line in lines:
             f.write(line + "\n")
+    with open(os.path.join(args.out, "cars.txt"), "w", encoding="utf-8") as f:
+        f.write("# name length_m   (real cars and motorbikes from the CC0 catalogue)\n")
+        f.writelines(cars)
 
     total = sum(os.path.getsize(os.path.join(args.out, n))
                 for n in os.listdir(args.out))
-    print("wrote %d models, %.1f MB total" % (len(lines), total / 1e6))
+    print("wrote %d buildings, %d vehicles, %.1f MB total" %
+          (len(lines), len(cars), total / 1e6))
     return 0
 
 

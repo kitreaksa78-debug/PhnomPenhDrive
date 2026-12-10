@@ -1202,6 +1202,7 @@ bool Renderer::buildStaticGeometry(const Game& game) {
   // Decide which buildings draw a downloaded CC0 mesh before the chunks are
   // baked, because those buildings leave the procedural path.
   planCityModels(game.map);
+  planParkedVehicles(game.map);
   const MapData& map = game.map;
 
   // Roads as ribbons.
@@ -2131,6 +2132,29 @@ bool Renderer::loadImportedModels(const AssetLoader& loader) {
     }
   }
 
+  // Real cars and motorbikes cooked from the CC0 catalogue. Same build step as
+  // the buildings above, so a build can ship more of them without a C++ edit.
+  {
+    std::vector<uint8_t> cb;
+    if (loader("models/city/cars.txt", cb) && !cb.empty()) {
+      const std::string text(cb.begin(), cb.end());
+      size_t pos = 0;
+      while (pos < text.size()) {
+        size_t eol = text.find('\n', pos);
+        if (eol == std::string::npos) eol = text.size();
+        std::string line = text.substr(pos, eol - pos);
+        pos = eol + 1;
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        if (line.empty() || line[0] == '#') continue;
+        char nameBuf[160] = {0};
+        float len = 0.0f;
+        if (std::sscanf(line.c_str(), "%159s %f", nameBuf, &len) != 2) continue;
+        if (!(len > 0.5f && len < 20.0f)) len = 4.5f;
+        defs.push_back({std::string("city/") + nameBuf, len, false, -1});
+      }
+    }
+  }
+
   auto loadTex = [&](const std::string& path, unsigned int* out) {
     std::vector<uint8_t> bytes;
     if (!loader(path.c_str(), bytes)) return false;
@@ -2358,6 +2382,7 @@ bool Renderer::loadImportedModels(const AssetLoader& loader) {
     std::printf("imported %s: %d tris, %d wheels, r=%.3f\n", def.name.c_str(),
                 (m.indexCount + m.wheelIndexCount) / 3, m.wheelCount, m.wheelR);
     imported_.push_back(m);
+    if (!m.isBuilding) carModels_.push_back(static_cast<int>(imported_.size()) - 1);
   }
   if (!imported_.empty()) {
     std::printf("imported cars: %zu meshes\n", imported_.size());
@@ -2399,21 +2424,56 @@ void Renderer::buildImportedInstances(const Game& game) {
         {m, game.px, -imported_[m].meshMinY * scale, game.pz, game.heading, scale});
     playerImported_ = true;
   }
-  // Nearby traffic whose body kind has an imported mesh.
+  // Nearby traffic: a real car or motorbike mesh picked from the pool, so the
+  // street holds many different vehicles instead of five repeated kinds.
   int count = 0;
   for (size_t i = 0; i < game.traffic.size() && count < 26; ++i) {
     const TrafficCar& c = game.traffic[i];
     const float dx = c.x - game.camX, dz = c.z - game.camZ;
     if (dx * dx + dz * dz > 150.0f * 150.0f) continue;
-    const char* nm = kindName(c.model);
-    if (!nm) continue;
-    const int m = find(nm);
-    if (m < 0) continue;
+    int m = -1;
+    if (!carModels_.empty()) {
+      uint32_t h = static_cast<uint32_t>(i + 1) * 2654435761u;
+      h ^= h >> 13;
+      h *= 2246822519u;
+      h ^= h >> 15;
+      m = carModels_[h % carModels_.size()];
+    } else {
+      const char* nm = kindName(c.model);
+      if (!nm) continue;
+      m = find(nm);
+      if (m < 0) continue;
+    }
     const float scale = imported_[m].length / imported_[m].meshLength;
     importedInst_.push_back(
         {m, c.x, -imported_[m].meshMinY * scale, c.z, c.heading, scale});
     trafficImported_[i] = 1;
     count++;
+  }
+
+  // Parked vehicles near the camera: motorbikes and cars along the kerb.
+  if (!parkedCells_.empty()) {
+    const float cell = 200.0f;
+    const int cx = static_cast<int>(std::floor(game.camX / cell));
+    const int cz = static_cast<int>(std::floor(game.camZ / cell));
+    int parked = 0;
+    const float reach2 = 170.0f * 170.0f;
+    for (int dz = -1; dz <= 1 && parked < 90; dz++) {
+      for (int dx = -1; dx <= 1 && parked < 90; dx++) {
+        const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(cx + dx)) << 32) |
+                             static_cast<uint32_t>(cz + dz);
+        auto it = parkedCells_.find(key);
+        if (it == parkedCells_.end()) continue;
+        for (int idx : it->second) {
+          if (parked >= 90) break;
+          const ImportedInst& p = parkedInst_[idx];
+          const float ox = p.x - game.camX, oz = p.z - game.camZ;
+          if (ox * ox + oz * oz > reach2) continue;
+          importedInst_.push_back(p);
+          parked++;
+        }
+      }
+    }
   }
 
   // CC0 GLB buildings are drawn by the instanced pass (see drawCity).
@@ -2489,6 +2549,83 @@ void Renderer::planCityModels(const MapData& map) {
   }
   std::printf("city models: %zu of %zu buildings draw a downloaded CC0 mesh\n",
               cityPlans_.size(), map.buildings.size());
+}
+
+// Parked cars and motorbikes along the kerb of every drivable street. The
+// layout is planned once from the real road network; the camera draws only the
+// ones close to it (see buildImportedInstances).
+void Renderer::planParkedVehicles(const MapData& map) {
+  parkedInst_.clear();
+  if (carModels_.empty() || map.roads.empty() || map.roadPts.empty()) return;
+
+  std::vector<int> bikes, cars;
+  for (int idx : carModels_) {
+    if (idx < 0 || idx >= static_cast<int>(imported_.size())) continue;
+    const std::string& n = imported_[idx].name;
+    if (n.find("scooter") != std::string::npos || n.find("motorcycle") != std::string::npos)
+      bikes.push_back(idx);
+    else
+      cars.push_back(idx);
+  }
+  if (bikes.empty() && cars.empty()) return;
+
+  uint32_t seed = 0x51ED2701u;
+  auto rnd = [&seed]() {
+    seed ^= seed << 13;
+    seed ^= seed >> 17;
+    seed ^= seed << 5;
+    return static_cast<float>(seed & 0xFFFFFFu) / 16777216.0f;
+  };
+
+  const float kStep = 26.0f;    // metres between two possible parking spots
+  const float kCell = 200.0f;   // spatial bucket, matches buildImportedInstances
+  const size_t kMaxSpots = 120000;
+
+  for (size_t ri = 0; ri < map.roads.size() && parkedInst_.size() < kMaxSpots; ri++) {
+    const Road& rd = map.roads[ri];
+    if (rd.cls > ROAD_SERVICE) continue;             // no parking on footways
+    const float half = map.roadWidth(rd.cls) * 0.5f + 1.25f;
+    float carry = 0.0f;
+    for (uint32_t k = 0; k + 1 < rd.ptCount; k++) {
+      const RoadPt& a = map.roadPts[rd.firstPt + k];
+      const RoadPt& b = map.roadPts[rd.firstPt + k + 1];
+      const float ex = b.x - a.x, ez = b.z - a.z;
+      const float len = std::hypot(ex, ez);
+      if (len < 2.0f) continue;
+      const float ux = ex / len, uz = ez / len;
+      const float heading = std::atan2(ex, ez);
+      float s = carry;
+      for (; s < len; s += kStep) {
+        if (rnd() > 0.55f) continue;                 // only some spots are taken
+        const float side = rnd() < 0.5f ? 1.0f : -1.0f;
+        const int pick = (rnd() < 0.55f && !bikes.empty())
+                             ? bikes[(seed >> 8) % bikes.size()]
+                             : (cars.empty() ? bikes[0] : cars[(seed >> 8) % cars.size()]);
+        const ImportedModel& mm = imported_[pick];
+        const float scale = mm.length / mm.meshLength;
+        ImportedInst in;
+        in.model = pick;
+        in.x = a.x + ux * s - uz * half * side;
+        in.z = a.z + uz * s + ux * half * side;
+        in.y = -mm.meshMinY * scale;
+        in.heading = heading;
+        in.scale = scale;
+        in.shadow = true;
+        const int idx = static_cast<int>(parkedInst_.size());
+        parkedInst_.push_back(in);
+        const uint64_t key =
+            (static_cast<uint64_t>(static_cast<uint32_t>(static_cast<int>(std::floor(in.x / kCell)))) << 32) |
+            static_cast<uint32_t>(static_cast<int>(std::floor(in.z / kCell)));
+        parkedCells_[key].push_back(idx);
+        if (parkedInst_.size() >= kMaxSpots) break;
+      }
+      carry = (carry - s) > 0.0f ? (carry - s) : 0.0f;   // keep the spacing across segments
+      carry += kStep;
+      if (carry > len) carry -= len;
+    }
+  }
+  std::printf("parked vehicles: %zu spots (%zu bikes, %zu cars in the pool)\n",
+              parkedInst_.size(), bikes.size(), cars.size());
 }
 
 void Renderer::drawImported(const M4& vp, const V3& eye, const V3& sunN,

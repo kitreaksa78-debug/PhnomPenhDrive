@@ -43,53 +43,71 @@ LICENSE = "CC0 1.0"
 KINDS = [
     {
         "kind": "shop",
-        "quota": 2,
+        "quota": 10,
         "pins": ["asian-shophouse-row", "vietnamese-tube-house"],
-        "match": r"shophouse|shop-row|tube-house|storefront|shop\b",
+        "match": r"shophouse|shop-row|tube-house|storefront|shop\b|store\b",
     },
     {
         "kind": "house",
-        "quota": 2,
+        "quota": 10,
         "pins": ["vietnamese-country-house", "two-storey-house"],
-        "match": r"country-house|two-storey|suburban-house|villa\b|townhouse",
+        "match": r"country-house|two-storey|suburban-house|villa\b|townhouse|house\b",
     },
     {
         "kind": "apartment",
-        "quota": 1,
+        "quota": 8,
         "pins": ["art-deco-apartment-building"],
-        "match": r"apartment|condo|residential-block",
+        "match": r"apartment|condo|residential-block|block-of-flats",
     },
     {
         "kind": "tower",
-        "quota": 1,
+        "quota": 8,
         "pins": ["art-deco-skyscraper"],
-        "match": r"skyscraper|office-tower|high-rise|highrise",
+        "match": r"skyscraper|office-tower|high-rise|highrise|office-building",
     },
     {
         "kind": "temple",
-        "quota": 2,
+        "quota": 4,
         "pins": ["angkor-wat-temple", "bayon-temple-face-tower"],
-        "match": r"pagoda|khmer|angkor|wat-au|temple",
+        "match": r"pagoda|khmer|angkor|wat-au|temple|shrine",
     },
     {
         "kind": "market",
-        "quota": 1,
+        "quota": 4,
         "pins": ["covered-market-hall"],
-        "match": r"market-hall|market-row|street-market|supermarket-building",
+        "match": r"market-hall|market-row|street-market|supermarket-building|market",
     },
     {
         "kind": "school",
-        "quota": 1,
+        "quota": 4,
         "pins": ["village-school-building"],
-        "match": r"school|university|library",
+        "match": r"school|university|library|campus",
     },
     {
         "kind": "industrial",
-        "quota": 1,
+        "quota": 4,
         "pins": ["industrial-metal-warehouse"],
-        "match": r"warehouse|factory-building|depot",
+        "match": r"warehouse|factory-building|depot|industrial-building",
     },
 ]
+
+# Vehicles, so the streets hold real cars and motorbikes instead of only the
+# procedural meshes. slug -> (length in metres, is a motorbike).
+VEHICLES = {
+    "silver-city-car": (4.50, False),
+    "white-city-car": (4.50, False),
+    "hybrid-hatchback-car": (4.20, False),
+    "black-electric-suv": (4.75, False),
+    "white-step-van": (5.00, False),
+    "electric-pickup-truck": (5.40, False),
+    "orange-sports-car": (4.45, False),
+    "1990s-minivan": (4.90, False),
+    "thai-tuk-tuk": (2.80, False),
+    "modern-commuter-scooter": (1.90, True),
+    "electric-motorcycle": (2.05, True),
+    "mint-green-retro-scooter": (1.85, True),
+}
+VEH_MAX_BYTES = 8_000_000
 
 # Names that would look wrong next to Phnom Penh streets.
 BAD = re.compile(
@@ -98,7 +116,13 @@ BAD = re.compile(
     r"ancient|egyptian|greek|roman|aztec|mayan|abu-simbel|pyramid|"
     r"interior|cutaway|floor-plan|diorama|dollhouse|toy|lego|"
     r"haunted|halloween|christmas|eiffel|big-ben|belem|control-room|"
-    r"parking-garage|outhouse|treehouse|lighthouse|prison|asylum"
+    r"parking-garage|outhouse|treehouse|lighthouse|prison|asylum|"
+    r"school-project|architectural|massing|white-model|paper-model|"
+    r"house-model|building-model|\bmodel\b|"
+    # Styles that would look out of place on a Phnom Penh street.
+    r"celsus|ajanta|badrinath|hindu|bahay|filipino|african|arabic|japanese|"
+    r"italian|indian|chinese|korean|european|gothic|victorian|tudor|"
+    r"cottage|villa\b|castle|windmill|barn\b"
 )
 
 MAX_GLB_BYTES = 5_500_000
@@ -195,6 +219,21 @@ def select(catalog):
             picked += 1
         if picked == 0:
             log("warning: no model found for kind %s" % kind["kind"])
+
+    # Vehicles (cars and motorbikes) come from the same CC0 catalogue.
+    by_any = {r["slug"]: r for r in catalog if r.get("slug")}
+    for slug, (length, bike) in VEHICLES.items():
+        rec = by_any.get(slug)
+        if not rec or not rec.get("glbUrl"):
+            log("warning: vehicle %s is not in the catalogue" % slug)
+            continue
+        if rec.get("style") != "realistic":
+            log("warning: vehicle %s is not realistic" % slug)
+            continue
+        if (rec.get("glbBytes") or 0) > VEH_MAX_BYTES:
+            log("warning: vehicle %s is too large" % slug)
+            continue
+        chosen.append(("bike" if bike else "car", rec))
     return chosen
 
 
@@ -249,7 +288,7 @@ def main():
             os.replace(tmp, path)
             if not check_glb(path):
                 raise SystemExit("ERROR: %s is not a valid GLB" % path)
-        records.append({
+        entry = {
             "kind": kind,
             "slug": slug,
             "name": rec.get("name") or slug,
@@ -259,7 +298,10 @@ def main():
             "license": LICENSE,
             "source": rec.get("url") or "",
             "download": rec.get("glbUrl") or "",
-        })
+        }
+        if kind in ("car", "bike"):
+            entry["length"] = VEHICLES[slug][0]
+        records.append(entry)
 
     if not records:
         log("ERROR: nothing downloaded and nothing on disk")

@@ -88,6 +88,8 @@ class Renderer {
   // Chooses which OSM buildings get a CC0 GLB model instead of the procedural
   // box (see tools/fetch_cc0_glb.py and tools/build_glb_pack.py).
   void planCityModels(const MapData& map);
+  // Parked cars and motorbikes along the road edges (models/city/cars.txt).
+  void planParkedVehicles(const MapData& map);
   void buildImportedInstances(const Game& game);
   void drawImported(const M4& vp, const V3& eye, const V3& sunN, const V3& fogColor,
                     float day, float night, float sunI);
@@ -188,6 +190,12 @@ class Renderer {
   };
   std::vector<ImportedInst> importedInst_;
   std::vector<uint8_t> trafficImported_;   // 1 = drawn by the imported mesh path
+  // Indices into imported_ that are real cars and motorbikes (not buildings).
+  std::vector<int> carModels_;
+  // Parked vehicles planned once from the road network. The 200 m cell index
+  // keeps the per-frame scan to the few cells around the camera.
+  std::vector<ImportedInst> parkedInst_;
+  std::unordered_map<uint64_t, std::vector<int>> parkedCells_;
   // Buildings that draw a CC0 GLB mesh, and the buildings they replace.
   struct CityPlan {
     int model = 0;

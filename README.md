@@ -326,3 +326,22 @@ village school, industrial warehouse។ ទំហំ assets ~18 MB។
 downloaded CC0 mesh`។ រូបភាព `preview/v19_watphnom_day.png`,
 `preview/v19_watphnom_night.png`, `preview/v19_palace_155.png`។
 មិនទាន់សាកលើទូរស័ព្ទពិត — FPS មិនទាន់ដឹង។
+
+## អគារ ឡាន ម៉ូតូ GLB — v2.0
+
+ដំណើរការដូច v1.9 តែធំជាង៖ ពេល build ទាញ ៦៤ ម៉ូដែល CC0 (៥២ អគារ + ១២
+យានយន្ត) រួច cook ជា `.ppmesh`/`.pptex` ទំហំ texture ៣៨៤ px។ assets/models/city
+= ~១៦៦ MB, APK ~៩៥ MB។
+
+- `models/city/manifest.txt` — អគារ (shop, house, apartment, tower, temple,
+  market, school, industrial)។
+- `models/city/cars.txt` — ឡាន និងម៉ូតូពិត (`veh_*`) ជាមួយប្រវែងគិតជាម៉ែត្រ។
+- ឡានចរាចរណ៍ជិតកាមេរ៉ាជ្រើសម៉ូដែលពិតតាម hash។
+- ឡាន/ម៉ូតូចត់ចត់តាមគែមផ្លូវ៖ គណនាម្ដងពេល load (១២០ ០០០ កន្លែង)
+  ហើយគូរតែក្នុង ១៧០ m ជុំវិញកាមេរ៉ា។
+- ម៉ូដែលស គ្មាន texture ត្រូវរំលងពេល cook។ ឈ្មោះបែប រ៉ូម៉ាំង/ឥណ្ឌា/ជប៉ុន
+  ត្រូវដកចេញ ដើម្បីកុំឱ្យខុសពីទីក្រុងភ្នំពេញ។
+
+ផែនទី: `map.ppmap` គ្របដណ្ដប់ ~២៩ × ២៧ km (ភ្នំពេញទាំងមូល), ៦៣ ៥៤៤
+អគារពិតពី OSM។ ហ្គេមមិនប្រើរូបភាព Google Maps ទេ (សិទ្ធិផ្ដាច់មុខ) — ប្រើ
+geometry OSM ដែលមានសិទ្ធិ ODbL។
