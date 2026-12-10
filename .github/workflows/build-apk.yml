@@ -64,11 +64,13 @@ jobs:
           test "$(find app/src/main/assets/models/city -name '*.ppmesh' | wc -l)" -ge 20
           du -sh app/src/main/assets/models/city
 
+      # build-apk.sh finds the NDK and the SDK from the environment, so the
+      # runner only has to export nothing special here.
       - name: Build APK
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_HOME }}
-          ANDROID_SDK_ROOT: ${{ env.ANDROID_SDK_ROOT }}
-        run: bash build-apk.sh
+        run: |
+          echo "sdk=${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          ls "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk" || true
+          time bash build-apk.sh
 
       - name: Verify cooked models are inside the APK
         shell: bash

@@ -8,9 +8,17 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-NDK="${ANDROID_NDK_HOME:-/tmp/android-ndk-r26d}"
 JAVA_HOME="${JAVA_HOME:-/tmp/tools/jdk}"
-SDK="${ANDROID_SDK_ROOT:-/tmp/tools/sdk}"
+SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/tmp/tools/sdk}}"
+# NDK: the environment first, then whatever the SDK installed, then the sandbox.
+NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
+if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+  NDK="$(ls -d "$SDK"/ndk/*/ 2>/dev/null | sort -V | tail -1)"
+  NDK="${NDK%/}"
+fi
+if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+  NDK="/tmp/android-ndk-r26d"
+fi
 API="${API_LEVEL:-24}"
 AJ="$SDK/platforms/android-34/android.jar"
 BT="$SDK/build-tools/34.0.0"
@@ -26,7 +34,7 @@ export JAVA_HOME
 export PATH="$JAVA_HOME/bin:$PATH"
 
 for tool in "$TC/bin/clang++" "$AJ" "$BT/aapt2" "$JAVA_HOME/bin/javac"; do
-  [ -e "$tool" ] || { echo "missing build tool: $tool" >&2; exit 1; }
+  [ -e "$tool" ] || { echo "missing build tool: $tool" >&2; echo "ndk=$NDK sdk=$SDK java=$JAVA_HOME" >&2; exit 1; }
 done
 
 rm -rf "$BUILD/java" "$BUILD/dex" "$BUILD/lib" "$BUILD/arm64-v8a" "$BUILD/armeabi-v7a" "$STAGE"
