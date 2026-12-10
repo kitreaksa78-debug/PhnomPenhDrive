@@ -434,11 +434,15 @@ void android_main(android_app* app) {
 
   double last = nowSeconds();
   while (!app->destroyRequested) {
-    int events = 0;
-    android_poll_source* source = nullptr;
-    while (ALooper_pollAll(8, nullptr, &events, reinterpret_cast<void**>(&source)) >= 0) {
+    // Wait up to 8 ms for the first event, then drain what is queued.
+    // ALooper_pollOnce replaces the removed ALooper_pollAll (newer NDKs).
+    for (int waited = 0; !app->destroyRequested; waited++) {
+      int events = 0;
+      android_poll_source* source = nullptr;
+      const int r = ALooper_pollOnce(waited == 0 ? 8 : 0, nullptr, &events,
+                                     reinterpret_cast<void**>(&source));
+      if (r == ALOOPER_POLL_TIMEOUT || r == ALOOPER_POLL_ERROR) break;
       if (source) source->process(app, source);
-      if (app->destroyRequested) break;
     }
     if (g.display == EGL_NO_DISPLAY || g.surface == EGL_NO_SURFACE) continue;
     if (!g.gameReady || !g.rendererReady) {

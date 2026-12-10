@@ -13,8 +13,13 @@ SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/tmp/tools/sdk}}"
 # NDK: the environment first, then whatever the SDK installed, then the sandbox.
 NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
 if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
-  NDK="$(ls -d "$SDK"/ndk/*/ 2>/dev/null | sort -V | tail -1)"
-  NDK="${NDK%/}"
+  # Prefer 26.3 (the version this project is tested with); else the newest.
+  if [ -d "$SDK/ndk/26.3.11579264" ]; then
+    NDK="$SDK/ndk/26.3.11579264"
+  else
+    NDK="$(ls -d "$SDK"/ndk/*/ 2>/dev/null | sort -V | tail -1)"
+    NDK="${NDK%/}"
+  fi
 fi
 if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
   NDK="/tmp/android-ndk-r26d"
