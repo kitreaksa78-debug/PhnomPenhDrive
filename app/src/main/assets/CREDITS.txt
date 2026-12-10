@@ -1,0 +1,69 @@
+Phnom Penh Drive — photo credits
+========================================
+Building facade photographs from Wikimedia Commons, 
+used under the license stated for each file below.
+Map data (c) OpenStreetMap contributors, ODbL 1.0.
+
+[0] shophouse A
+    file:    File:2016 Phnom Penh, Centralny Urząd Pocztowy (03).jpg
+    author:  Marcin Konsek
+    license: CC BY-SA 4.0
+    source:  https://commons.wikimedia.org/wiki/File:2016_Phnom_Penh,_Centralny_Urz%C4%85d_Pocztowy_(03).jpg
+
+[1] shophouse B
+    file:    File:Colonial Villa on Street 108 Phnom Penh.jpg
+    author:  No machine-readable author provided. Anjacl~commonswiki assumed (based on copyright claims).
+    license: Public domain
+    source:  https://commons.wikimedia.org/wiki/File:Colonial_Villa_on_Street_108_Phnom_Penh.jpg
+
+[2] mid-rise A
+    file:    File:White Building (Phnom Penh) 3.jpg
+    author:  Myrmux
+    license: CC BY-SA 4.0
+    source:  https://commons.wikimedia.org/wiki/File:White_Building_(Phnom_Penh)_3.jpg
+
+[3] mid-rise B
+    file:    File:2016 Phnom Penh, Biuro UNESCO (03).jpg
+    author:  Marcin Konsek
+    license: CC BY-SA 4.0
+    source:  https://commons.wikimedia.org/wiki/File:2016_Phnom_Penh,_Biuro_UNESCO_(03).jpg
+
+[4] glass tower A
+    file:    File:Phnom Penh, Monivong.JPG
+    author:  Milei.vencel
+    license: CC BY-SA 3.0
+    source:  https://commons.wikimedia.org/wiki/File:Phnom_Penh,_Monivong.JPG
+
+[5] glass tower B
+    file:    File:Canadia Tower.jpg
+    author:  Speedits
+    license: CC0
+    source:  https://commons.wikimedia.org/wiki/File:Canadia_Tower.jpg
+
+[6] temple / palace
+    file:    File:2016 Phnom Penh, Pałac Królewski, Pawilon Chanchhaya (02).jpg
+    author:  Marcin Konsek
+    license: CC BY-SA 4.0
+    source:  https://commons.wikimedia.org/wiki/File:2016_Phnom_Penh,_Pa%C5%82ac_Kr%C3%B3lewski,_Pawilon_Chanchhaya_(02).jpg
+
+[7] market
+    file:    File:20171125 Central Market, Phnom Penh 4368 DxO.jpg
+    author:  Jakub Hałun
+    license: CC BY-SA 4.0
+    source:  https://commons.wikimedia.org/wiki/File:20171125_Central_Market,_Phnom_Penh_4368_DxO.jpg
+
+3D vehicle models (assets/models/)
+========================================
+Five vehicle models were downloaded from mint.gg on 9 December 2026 and
+converted to the engine format by tools/import_gltf_car.py.
+
+    sport    https://mint.gg/free-3d-models/red-sports-car      CC0 1.0
+    sedan    https://mint.gg/free-3d-models/1990s-family-sedan  CC0 1.0
+    suv      https://mint.gg/free-3d-models/1970s-two-door-suv  CC0 1.0
+    van      https://mint.gg/free-3d-models/1970s-custom-van    CC0 1.0
+    tuktuk   https://mint.gg/free-3d-models/auto-rickshaw        CC0 1.0
+
+Each mint.gg model page states: "CC0 1.0 Universal - personal and commercial
+use, editing and redistribution with no attribution". The models are
+generic designs made by Mint, not scans of real vehicles.
+
