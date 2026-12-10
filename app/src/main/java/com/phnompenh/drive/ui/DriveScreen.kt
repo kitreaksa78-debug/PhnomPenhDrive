@@ -19,11 +19,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,6 +36,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.delay
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -132,6 +136,16 @@ fun DriveScreen(
     var showMapSheet by remember { mutableStateOf(false) }
     var navSnapshot by remember { mutableStateOf(NavSnapshot()) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
+    // Do not leave the player on a blank surface forever if EGL or world initialization fails silently.
+    LaunchedEffect(isReady, errorMessage) {
+        if (!isReady && errorMessage == null) {
+            delay(120_000L)
+            if (!isReady && errorMessage == null) {
+                errorMessage = "The 3D world did not finish loading within 2 minutes. Please close and reopen the game. If this repeats, send the GitHub Actions build log and an Android logcat report."
+            }
+        }
+    }
 
     val inputController = remember {
         DriveInputController().apply {
@@ -233,20 +247,47 @@ fun DriveScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background)
+                        .background(Color(0xFF07111F))
                         .testTag("loading_overlay"),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(horizontal = 28.dp)
                     ) {
-                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(
+                            text = "PHNOM PENH",
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = Color(0xFFF4F8FF)
+                        )
+                        Text(
+                            text = "DRIVE  ·  OPEN WORLD",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color(0xFF55C8FF)
+                        )
+                        Spacer(modifier = Modifier.height(24.dp))
+                        CircularProgressIndicator(
+                            color = Color(0xFF55C8FF),
+                            strokeWidth = 3.dp
+                        )
+                        Spacer(modifier = Modifier.height(18.dp))
                         Text(
                             text = stringResource(R.string.loading_city),
                             style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onBackground
+                            color = Color(0xFFF4F8FF)
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LinearProgressIndicator(
+                            modifier = Modifier.widthIn(min = 180.dp, max = 280.dp),
+                            color = Color(0xFF55C8FF),
+                            trackColor = Color(0xFF203247)
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Preparing map, 3D models and city environment…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF9FB3C8)
                         )
                     }
                 }
@@ -269,6 +310,12 @@ fun DriveScreen(
                         )
                     ) {
                         Column(modifier = Modifier.padding(20.dp)) {
+                            Text(
+                                text = "GAME STARTUP ERROR",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
                             Text(
                                 text = stringResource(R.string.app_name),
                                 style = MaterialTheme.typography.titleMedium,
