@@ -301,3 +301,28 @@ app/src/main/cpp/car_atlas_gen.h UV សម្រាប់រថយន្ត (ប
 tools/                           importer, photo fetcher, atlases, actor packer, host test, host render
 build-apk.sh                     សាង APK ដោយ NDK + aapt2 + d8 + apksigner
 ```
+
+## អគារ GLB ពី mint.gg — v1.9
+
+ដំណើរការ ៣ ជំហាន ដូចគម្រោង Hh៖
+
+1. `tools/fetch_cc0_glb.py` ទាញ GLB CC0 ពី catalogue សាធារណៈរបស់ mint.gg
+   ទៅ `assets_src/cc0/` **ពេល build** (មិនមែនពេលរត់លើទូរស័ព្ទ)។
+2. `tools/build_glb_pack.py` បំប្លែង GLB ទៅជា `.ppmesh` + `.pptex` របស់ engine
+   ក្នុង `app/src/main/assets/models/city/`។
+3. `build-apk.sh` (និង `.github/workflows/build-apk.yml`) ដាក់ឯកសារទាំងនោះក្នុង APK
+   ហើយពិនិត្យថាមានពិតមុន upload។
+
+C++ អាន `models/city/manifest.txt` ហើយដាក់ម៉ូដែលលើអគារ OSM ពិត (១ ក្នុង ៣)។
+ការគូរប្រើ instancing៖ draw call មួយក្នុងមួយម៉ូដែល តែដល់ទៅ ១៨០ អគារ
+ក្នុងរង្វង់ ២៦០ m។ ម៉ូដែលក៏បញ្ចេញស្រមោលព្រះអាទិត្យដែរ។
+
+ម៉ូដែលបច្ចុប្បន្ន ១១៖ asian shophouse row, vietnamese tube house,
+vietnamese country house, two-storey house, art deco apartment, art deco
+skyscraper, angkor wat temple, bayon face tower, covered market hall,
+village school, industrial warehouse។ ទំហំ assets ~18 MB។
+
+សាកល្បងលើ host (Mesa)៖ `city models: 21044 of 63544 buildings draw a
+downloaded CC0 mesh`។ រូបភាព `preview/v19_watphnom_day.png`,
+`preview/v19_watphnom_night.png`, `preview/v19_palace_155.png`។
+មិនទាន់សាកលើទូរស័ព្ទពិត — FPS មិនទាន់ដឹង។

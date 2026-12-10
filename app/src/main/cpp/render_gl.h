@@ -85,10 +85,17 @@ class Renderer {
   void buildTreeVertices(const Game& game);
   void buildLampVertices(const Game& game);
   bool loadImportedModels(const AssetLoader& loader);
+  // Chooses which OSM buildings get a CC0 GLB model instead of the procedural
+  // box (see tools/fetch_cc0_glb.py and tools/build_glb_pack.py).
+  void planCityModels(const MapData& map);
   void buildImportedInstances(const Game& game);
   void drawImported(const M4& vp, const V3& eye, const V3& sunN, const V3& fogColor,
                     float day, float night, float sunI);
   void drawImportedShadow(const M4& lightVp);
+  // Instanced CC0 building pass: one draw call per model, many instances.
+  void buildCityDraws(const Game& game);
+  void drawCity(const M4& vp, const V3& eye, const V3& sunN, const V3& fogColor,
+                float day, float night, float sunI, bool depthOnly);
   void makeExplosionTexture();
   void updateExplosions(const Game& game, float timeSeconds);
   void drawExplosions(const M4& vp, const V3& eye, float timeSeconds);
@@ -100,7 +107,14 @@ class Renderer {
   int width_ = 0, height_ = 0;
 
   unsigned int texProg_ = 0, groundProg_ = 0, waterProg_ = 0, hudProg_ = 0, skyProg_ = 0;
-  unsigned int glowProg_ = 0, carProg_ = 0;
+  unsigned int glowProg_ = 0, carProg_ = 0, cityProg_ = 0;
+  unsigned int cityInstVbo_ = 0;
+  std::vector<float> cityInstData_;
+  struct CityDraw { int model = 0; int first = 0; int count = 0; };
+  std::vector<CityDraw> cityDraws_;
+  int uCityVp_ = -1, uCityAlb_ = -1, uCityOrm_ = -1, uCityNrm_ = -1, uCityCam_ = -1,
+      uCitySun_ = -1, uCitySunI_ = -1, uCityFog_ = -1, uCityFogColor_ = -1,
+      uCityDay_ = -1, uCityNight_ = -1, uCityDepth_ = -1;
   unsigned int pbrProg_ = 0, actorShadowProg_ = 0;
   unsigned int facadeTex_ = 0, treeTex_ = 0, palmTex_ = 0;
   unsigned int pbrAlb_ = 0, pbrNrm_ = 0, pbrOrm_ = 0;
@@ -148,6 +162,9 @@ class Renderer {
     float meshLength = 1.9f;  // metres, length of the raw GLB mesh
     float meshMinY = 0.0f;    // lowest point of the raw mesh (wheels)
     bool isBuilding = false;  // true for imported building meshes
+    int kind = -1;            // CityKind for buildings, -1 for cars
+    float meshHeight = 1.0f;  // raw mesh height, metres
+    float meshSpanX = 1.0f, meshSpanZ = 1.0f;   // raw mesh footprint
     // Wheels split out of the mesh so they can spin about their own axle.
     unsigned int wibo = 0, wvbo = 0;
     int wheelIndexCount = 0;
@@ -167,14 +184,26 @@ class Renderer {
   struct ImportedInst {
     int model = 0;
     float x = 0, y = 0, z = 0, heading = 0, scale = 1.0f;
+    bool shadow = true;   // buildings far away skip the sun shadow pass
   };
   std::vector<ImportedInst> importedInst_;
   std::vector<uint8_t> trafficImported_;   // 1 = drawn by the imported mesh path
+  // Buildings that draw a CC0 GLB mesh, and the buildings they replace.
+  struct CityPlan {
+    int model = 0;
+    int building = 0;
+    float x = 0, z = 0, heading = 0, scale = 1.0f;
+  };
+  struct CityCand {
+    float d2 = 0;
+    int idx = 0;
+  };
+  std::vector<CityPlan> cityPlans_;
+  std::vector<uint8_t> replacedBuilding_;
+  std::vector<CityCand> cityCand_;
   // Explosion particles (fire/smoke) triggered in the world.
   std::vector<Explosion> explosions_;
   unsigned int expTex_ = 0;
-  bool buildingsPlaced_ = false;
-  float buildAnchorX_ = 0.0f, buildAnchorZ_ = 0.0f;
   bool explodedOnce_ = false;
   float prevSpeed_ = 0.0f;
   std::vector<float> shadowVerts_;

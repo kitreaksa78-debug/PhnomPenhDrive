@@ -1,3 +1,8 @@
 build/
 *.apk
 !PhnomPenhDrive.apk
+
+# Raw CC0 GLB downloads: fetched and cooked during the build (see tools/).
+assets_src/cc0/*.glb
+assets_src/cc0/manifest.json
+assets_src/cc0/*.part

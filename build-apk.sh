@@ -36,7 +36,22 @@ mkdir -p "$BUILD/java" "$BUILD/dex" "$BUILD/lib/arm64-v8a" "$BUILD/lib/armeabi-v
 LIB64="$BUILD/lib/arm64-v8a/lib$LIB.so"
 LIB32="$BUILD/lib/armeabi-v7a/lib$LIB.so"
 
-echo "[1/7] staging assets"
+echo "[1/8] asset pipeline: CC0 GLB buildings"
+# Same idea as the Hh project: the models are downloaded and cooked while the
+# APK is built, not at run time. tools/fetch_cc0_glb.py needs the network;
+# --offline reuses assets_src/cc0 when it is already there. If anything fails
+# the build keeps the cooked models that are committed in assets/models/city.
+if [ "${PP_SKIP_GLB:-0}" != "1" ] && command -v python3 >/dev/null 2>&1; then
+  python3 tools/fetch_cc0_glb.py --offline || true
+  python3 tools/build_glb_pack.py || echo "warning: GLB cook failed, keeping models/city as committed" >&2
+fi
+if [ ! -f app/src/main/assets/models/city/manifest.txt ]; then
+  echo "missing app/src/main/assets/models/city/manifest.txt (run tools/fetch_cc0_glb.py then tools/build_glb_pack.py)" >&2
+  exit 1
+fi
+ls app/src/main/assets/models/city/*.ppmesh > /dev/null
+
+ echo "[2/8] staging assets"
 cp app/src/main/assets/map.ppmap "$STAGE/"
 cp -r app/src/main/assets/models "$STAGE/"
 cp app/src/main/assets/tex/facade_atlas.pptex "$STAGE/tex/"
@@ -58,45 +73,52 @@ tools/build_pbr.py. They are not photographs of real vehicles or people.
 
 The five car models in assets/models/ come from mint.gg under CC0 1.0
 (see assets/CREDITS.txt).
+
+CC0 GLB buildings
+-----------------
+The meshes in assets/models/city/ are cooked from CC0 1.0 models downloaded
+from mint.gg's free 3D catalogue at build time (tools/fetch_cc0_glb.py and
+tools/build_glb_pack.py). They are public domain; see assets_src/cc0 for the
+source list of the last download.
 NOTE
 fi
 du -sh "$STAGE"
 
 SRC="app/src/main/cpp/core_map.cpp app/src/main/cpp/core_game.cpp app/src/main/cpp/models.cpp app/src/main/cpp/render_gl.cpp app/src/main/cpp/main.cpp"
 
-echo "[2/7] native_app_glue"
+echo "[3/8] native_app_glue"
 "$TC/bin/clang" --target=aarch64-linux-android$API -fPIC -O2 -c \
   "$GLUE/android_native_app_glue.c" -o "$BUILD/glue64.o"
 "$TC/bin/clang" --target=armv7a-linux-androideabi$API -fPIC -O2 -c \
   "$GLUE/android_native_app_glue.c" -o "$BUILD/glue32.o"
 
-echo "[3/7] lib$LIB.so (arm64-v8a)"
+echo "[4/8] lib$LIB.so (arm64-v8a)"
 "$TC/bin/clang++" --target=aarch64-linux-android$API -fPIC -shared -O2 -std=c++17 \
   -Wall -Wextra -Wno-unused-parameter \
   -I"$GLUE" -Iapp/src/main/cpp \
   $SRC "$BUILD/glue64.o" -o "$LIB64" \
   -landroid -llog -lGLESv3 -lEGL -lm -static-libstdc++ -u ANativeActivity_onCreate
 
-echo "[4/7] lib$LIB.so (armeabi-v7a)"
+echo "[5/8] lib$LIB.so (armeabi-v7a)"
 "$TC/bin/clang++" --target=armv7a-linux-androideabi$API -fPIC -shared -O2 -std=c++17 \
   -Wall -Wextra -Wno-unused-parameter \
   -I"$GLUE" -Iapp/src/main/cpp \
   $SRC "$BUILD/glue32.o" -o "$LIB32" \
   -landroid -llog -lGLESv3 -lEGL -lm -static-libstdc++ -u ANativeActivity_onCreate
 
-echo "[5/7] MainActivity + dex"
+echo "[6/8] MainActivity + dex"
 "$JAVA_HOME/bin/javac" -source 8 -target 8 -bootclasspath "$AJ" -d "$BUILD/java" \
   app/src/main/java/com/phnompenh/drive/MainActivity.java 2>&1 | grep -v 'bootstrap class path' || true
 "$BT/d8" --lib "$AJ" --min-api "$API" --output "$BUILD/dex" \
   $(find "$BUILD/java" -name '*.class') > /dev/null
 cp "$BUILD/dex/classes.dex" "$BUILD/classes.dex"
 
-echo "[6/7] aapt2 link"
+echo "[7/8] aapt2 link"
 "$BT/aapt2" link -o "$BUILD/base.apk" -I "$AJ" \
   --manifest app/src/main/AndroidManifest.xml \
   -A "$STAGE" \
   --min-sdk-version "$API" --target-sdk-version 34 \
-  --version-code 9 --version-name 1.8
+  --version-code 10 --version-name 1.9
 (cd "$BUILD" && zip -q base.apk classes.dex lib/arm64-v8a/lib$LIB.so lib/armeabi-v7a/lib$LIB.so)
 
 # Fail the build if the libraries are not at the path Android expects.
@@ -105,7 +127,7 @@ unzip -l "$BUILD/base.apk" | grep -q " lib/arm64-v8a/lib$LIB.so" || {
 unzip -l "$BUILD/base.apk" | grep -q " lib/armeabi-v7a/lib$LIB.so" || {
   echo "ERROR: lib/armeabi-v7a/lib$LIB.so missing from APK" >&2; exit 1; }
 
-echo "[7/7] align + sign"
+echo "[8/8] align + sign"
 "$BT/zipalign" -f 4 "$BUILD/base.apk" "$BUILD/aligned.apk"
 if [ ! -f build/debug.keystore ]; then
   keytool -genkeypair -keystore build/debug.keystore -storepass android -keypass android \

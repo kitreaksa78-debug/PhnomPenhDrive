@@ -1,0 +1,12 @@
+# name kind   (cooked from CC0 GLB by tools/build_glb_pack.py)
+city_shop_asian-shophouse-row shop
+city_shop_vietnamese-tube-house shop
+city_house_vietnamese-country-house house
+city_house_two-storey-house house
+city_apartment_art-deco-apartment-building apartment
+city_tower_art-deco-skyscraper tower
+city_temple_angkor-wat-temple temple
+city_temple_bayon-temple-face-tower temple
+city_market_covered-market-hall market
+city_school_village-school-building school
+city_industrial_industrial-metal-warehouse industrial

@@ -656,6 +656,84 @@ void main() {
   c = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);
   o = vec4(pow(c, vec3(1.0 / 2.2)), 1.0);
 })GLSL";
+// Instanced CC0 building pass: one draw call per building model, any number of
+// instances. This is what lets a street be full of real meshes on a phone GPU.
+const char* kCityVS = R"GLSL(#version 300 es
+in vec3 aPos; in vec3 aNrm; in vec2 aUV;
+in vec4 aModel0; in vec4 aModel1; in vec4 aModel2; in vec4 aModel3;
+uniform mat4 uVP;
+out vec3 vWorld; out vec3 vNrm; out vec2 vUV;
+void main() {
+  mat4 M = mat4(aModel0, aModel1, aModel2, aModel3);
+  vec4 wp = M * vec4(aPos, 1.0);
+  vWorld = wp.xyz;
+  vNrm = mat3(M) * aNrm;
+  vUV = aUV;
+  gl_Position = uVP * wp;
+})GLSL";
+
+const char* kCityFS = R"GLSL(#version 300 es
+precision highp float;
+in vec3 vWorld; in vec3 vNrm; in vec2 vUV;
+uniform sampler2D uAlb; uniform sampler2D uOrm; uniform sampler2D uNrm;
+uniform vec3 uCam; uniform vec3 uSunDir; uniform float uSunI;
+uniform vec3 uFogColor; uniform float uFog; uniform vec3 uDayColor; uniform float uNight;
+uniform int uDepthOnly;
+out vec4 o;
+void main() {
+  if (uDepthOnly == 1) { o = vec4(1.0); return; }
+  vec3 albedo = texture(uAlb, vUV).rgb;
+  // Lit windows after dark: the albedo of a window pane is the brightest part
+  // of these CC0 buildings, so bright texels glow at night.
+  float lit = smoothstep(0.50, 0.88, max(albedo.r, max(albedo.g, albedo.b)));
+  vec3 nightGlow = albedo * vec3(2.2, 1.7, 1.0) * lit * uNight * 0.55;
+  vec3 orm = texture(uOrm, vUV).rgb;
+  float rough = clamp(orm.g, 0.06, 1.0);
+  float metal = clamp(orm.b, 0.0, 1.0);
+  vec3 N = normalize(vNrm);
+  vec3 V = normalize(uCam - vWorld);
+  if (dot(N, V) < 0.0) N = -N;
+  // Tangent frame from screen derivatives, so the normal map needs no tangents.
+  vec3 dp1 = dFdx(vWorld), dp2 = dFdy(vWorld);
+  vec2 duv1 = dFdx(vUV), duv2 = dFdy(vUV);
+  vec3 T = cross(dp2, N) * duv1.x + cross(N, dp1) * duv2.x;
+  vec3 B = cross(dp2, N) * duv1.y + cross(N, dp1) * duv2.y;
+  float tmax = max(dot(T, T), dot(B, B));
+  if (tmax > 1e-10) {
+    float inv = inversesqrt(tmax);
+    vec3 nm = texture(uNrm, vUV).xyz * 2.0 - 1.0;
+    N = normalize(T * inv * nm.x + B * inv * nm.y + N * nm.z);
+  }
+  vec3 L = normalize(uSunDir);
+  float ndl = max(dot(N, L), 0.0);
+  vec3 H = normalize(V + L);
+  float NoH = max(dot(N, H), 0.0);
+  float NoV = max(dot(N, V), 1e-3);
+  float VoH = max(dot(V, H), 0.0);
+  float a = max(rough * rough, 1e-3);
+  float a2 = a * a;
+  float dd = NoH * NoH * (a2 - 1.0) + 1.0;
+  float D = a2 / (3.14159265 * dd * dd + 1e-7);
+  float k = (rough + 1.0) * (rough + 1.0) / 8.0;
+  float G = (NoV / (NoV * (1.0 - k) + k)) * (ndl / (ndl * (1.0 - k) + k));
+  vec3 F0 = mix(vec3(0.04), albedo, metal);
+  vec3 F = F0 + (1.0 - F0) * pow(1.0 - VoH, 5.0);
+  vec3 spec = F * D * G / (4.0 * NoV * max(ndl, 1e-4) + 1e-4) * uSunI * ndl;
+  vec3 diff = albedo * (1.0 - metal) * uSunI * ndl / 3.14159265;
+  // Night: warm ambient plus the street lamps above the car.
+  vec3 amb = mix(vec3(0.055, 0.055, 0.065), vec3(0.11, 0.13, 0.19), N.y * 0.5 + 0.5);
+  amb += vec3(1.0, 0.72, 0.42) * uNight * 0.22 * max(N.y, 0.0);
+  vec3 c = (diff + spec) * uDayColor + albedo * amb + nightGlow;
+  // Clearcoat: paint and glass pick up the sky, which reads as glossy metal.
+  vec3 R = reflect(-V, N);
+  vec3 env = mix(vec3(0.05, 0.05, 0.06), vec3(0.22, 0.28, 0.40), clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
+  c += env * F * (1.0 - rough) * (1.0 + 1.5 * metal);
+  float d = length(uCam - vWorld);
+  float fog = 1.0 - exp(-pow(d * uFog, 2.0));
+  c = mix(c, uFogColor, clamp(fog, 0.0, 1.0));
+  c = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);
+  o = vec4(pow(c, vec3(1.0 / 2.2)), 1.0);
+})GLSL";
 
 // -------------------------------------------------------------- helpers ----
 
@@ -786,6 +864,43 @@ void triangulate(const std::vector<float>& px, const std::vector<float>& pz,
   }
 }
 
+// ------------------------------------------------- CC0 GLB building kinds --
+// One slot per kind of building the build pipeline downloads from mint.gg.
+// The names match models/city/manifest.txt, written by tools/build_glb_pack.py.
+enum CityKind : int {
+  CK_NONE = -1, CK_SHOP = 0, CK_HOUSE, CK_APARTMENT, CK_TOWER, CK_TEMPLE,
+  CK_MARKET, CK_SCHOOL, CK_INDUSTRIAL, CK_COUNT
+};
+
+CityKind cityKindOf(const char* name) {
+  static const char* kNames[CK_COUNT] = {"shop",        "house",      "apartment",
+                                         "tower",       "temple",     "market",
+                                         "school",      "industrial"};
+  for (int i = 0; i < CK_COUNT; i++) {
+    if (std::strcmp(name, kNames[i]) == 0) return static_cast<CityKind>(i);
+  }
+  return CK_NONE;
+}
+
+// Which cooked model kind fits a map building (see core_map.h BuildingKind).
+CityKind cityKindForBuilding(uint8_t bkind, float height) {
+  switch (bkind) {
+    case BLD_SHOP: return height > 10.0f ? CK_MARKET : CK_SHOP;
+    case BLD_MARKET: return CK_MARKET;
+    case BLD_TEMPLE: return CK_TEMPLE;
+    case BLD_SCHOOL: return CK_SCHOOL;
+    case BLD_INDUSTRIAL: return CK_INDUSTRIAL;
+    case BLD_HOTEL:
+    case BLD_APARTMENT: return height > 42.0f ? CK_TOWER : CK_APARTMENT;
+    case BLD_GOVERNMENT: return height > 28.0f ? CK_TOWER : CK_APARTMENT;
+    case BLD_RESIDENTIAL: return CK_HOUSE;
+    default:
+      if (height > 40.0f) return CK_TOWER;
+      if (height > 14.0f) return CK_APARTMENT;
+      return CK_HOUSE;
+  }
+}
+
 float blockTint(uint32_t id) {
   // Stable per-building brightness variation.
   uint32_t h = id * 2654435761u;
@@ -846,7 +961,9 @@ bool Renderer::init(const AssetLoader& loader) {
   pbrProg_ = linkProgram(kPbrVS, kPbrFS, &error_);
   actorShadowProg_ = linkProgram(kActorShadowVS, kShadowFS, &error_);
   carProg_ = linkProgram(kCarVS, kCarFS, &error_);
-  if (!shadowProg_ || !pbrProg_ || !actorShadowProg_ || !carProg_) return false;
+  cityProg_ = linkProgram(kCityVS, kCityFS, &error_);
+  if (!shadowProg_ || !pbrProg_ || !actorShadowProg_ || !carProg_ || !cityProg_)
+    return false;
 
   uTexMvp_ = glGetUniformLocation(texProg_, "uMVP");
   uTexTex_ = glGetUniformLocation(texProg_, "uTex");
@@ -916,6 +1033,18 @@ bool Renderer::init(const AssetLoader& loader) {
   uCarWheelC_ = glGetUniformLocation(carProg_, "uWheelC");
   uCarWheelR_ = glGetUniformLocation(carProg_, "uWheelR");
   uCarWheelA_ = glGetUniformLocation(carProg_, "uWheelA");
+  uCityVp_ = glGetUniformLocation(cityProg_, "uVP");
+  uCityAlb_ = glGetUniformLocation(cityProg_, "uAlb");
+  uCityOrm_ = glGetUniformLocation(cityProg_, "uOrm");
+  uCityNrm_ = glGetUniformLocation(cityProg_, "uNrm");
+  uCityCam_ = glGetUniformLocation(cityProg_, "uCam");
+  uCitySun_ = glGetUniformLocation(cityProg_, "uSunDir");
+  uCitySunI_ = glGetUniformLocation(cityProg_, "uSunI");
+  uCityFog_ = glGetUniformLocation(cityProg_, "uFog");
+  uCityFogColor_ = glGetUniformLocation(cityProg_, "uFogColor");
+  uCityDay_ = glGetUniformLocation(cityProg_, "uDayColor");
+  uCityNight_ = glGetUniformLocation(cityProg_, "uNight");
+  uCityDepth_ = glGetUniformLocation(cityProg_, "uDepthOnly");
 
   // Anisotropic filtering keeps facades sharp at grazing angles.
   maxAniso_ = 1;
@@ -962,6 +1091,7 @@ bool Renderer::init(const AssetLoader& loader) {
   glGenBuffers(1, &shadowVbo_);
   glGenBuffers(1, &instVbo_);
   glGenBuffers(1, &glowVbo_);
+  glGenBuffers(1, &cityInstVbo_);
   if (!buildActorMeshes()) return false;
   loadImportedModels(loader);   // optional: the game still runs without them
   makeExplosionTexture();
@@ -1069,6 +1199,9 @@ void Renderer::resize(int width, int height) {
 // --------------------------------------------------------- static meshes ----
 
 bool Renderer::buildStaticGeometry(const Game& game) {
+  // Decide which buildings draw a downloaded CC0 mesh before the chunks are
+  // baked, because those buildings leave the procedural path.
+  planCityModels(game.map);
   const MapData& map = game.map;
 
   // Roads as ribbons.
@@ -1189,6 +1322,8 @@ bool Renderer::buildChunk(const MapData& map, int cx, int cz, Chunk* out) {
     const Building& b = map.buildings[index];
     const uint32_t n = b.ptCount;
     if (n < 3) return;
+    // This building draws a downloaded GLB model instead of a procedural box.
+    if (index < replacedBuilding_.size() && replacedBuilding_[index]) return;
     px.clear();
     pz.clear();
 
@@ -1960,17 +2095,41 @@ void Renderer::buildTreeVertices(const Game& game) {
 
 bool Renderer::loadImportedModels(const AssetLoader& loader) {
   struct Def {
-    const char* name;
+    std::string name;
     float length;
     bool isBuilding;
+    int cityKind;   // CityKind slot for buildings, -1 for cars
   };
-  static const Def kDefs[] = {
-      {"sport", 4.45f, false}, {"sedan", 4.65f, false}, {"suv", 4.55f, false},
-      {"van", 4.95f, false}, {"tuktuk", 2.75f, false},
-      // Imported GLB buildings (CC0, mint.gg) mixed in to break up the
-      // procedural box skyline and make the city feel like GTA.
-      {"residential", 16.0f, true}, {"cafe", 12.0f, true},
-      {"apartment", 18.0f, true}, {"factory", 14.0f, true}};
+  std::vector<Def> defs = {
+      {"sport", 4.45f, false, -1}, {"sedan", 4.65f, false, -1},
+      {"suv", 4.55f, false, -1}, {"van", 4.95f, false, -1},
+      {"tuktuk", 2.75f, false, -1}};
+
+  // Buildings cooked from CC0 GLBs. tools/build_glb_pack.py writes this list
+  // at build time, so the game picks up whatever the fetch step downloaded
+  // without a single line of C++ changing.
+  {
+    std::vector<uint8_t> mb;
+    if (loader("models/city/manifest.txt", mb) && !mb.empty()) {
+      const std::string text(mb.begin(), mb.end());
+      size_t pos = 0;
+      while (pos < text.size()) {
+        size_t eol = text.find('\n', pos);
+        if (eol == std::string::npos) eol = text.size();
+        std::string line = text.substr(pos, eol - pos);
+        pos = eol + 1;
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        if (line.empty() || line[0] == '#') continue;
+        char nameBuf[160] = {0};
+        char kindBuf[32] = {0};
+        if (std::sscanf(line.c_str(), "%159s %31s", nameBuf, kindBuf) != 2) continue;
+        const CityKind ck = cityKindOf(kindBuf);
+        if (ck == CK_NONE) continue;
+        defs.push_back({std::string("city/") + nameBuf, 0.0f, true,
+                        static_cast<int>(ck)});
+      }
+    }
+  }
 
   auto loadTex = [&](const std::string& path, unsigned int* out) {
     std::vector<uint8_t> bytes;
@@ -2016,7 +2175,7 @@ bool Renderer::loadImportedModels(const AssetLoader& loader) {
     return true;
   };
 
-  for (const Def& def : kDefs) {
+  for (const Def& def : defs) {
     const std::string base = std::string("models/") + def.name;
     std::vector<uint8_t> bytes;
     if (!loader((base + ".ppmesh").c_str(), bytes)) continue;
@@ -2038,6 +2197,7 @@ bool Renderer::loadImportedModels(const AssetLoader& loader) {
     m.name = def.name;
     m.length = def.length;
     m.isBuilding = def.isBuilding;
+    m.kind = def.cityKind;
     float xlo = 1e9f, xhi = -1e9f, zlo = 1e9f, zhi = -1e9f, ylo = 1e9f,
           yhi = -1e9f;
     for (uint32_t i = 0; i < verts; i++) {
@@ -2053,6 +2213,9 @@ bool Renderer::loadImportedModels(const AssetLoader& loader) {
     m.meshLength = std::max({xr, yr, zr});
     if (m.meshLength < 0.2f) m.meshLength = 1.0f;
     m.meshMinY = ylo;
+    m.meshHeight = std::max(yr, 0.2f);
+    m.meshSpanX = std::max(xr, 0.2f);
+    m.meshSpanZ = std::max(zr, 0.2f);
     const float H = yhi - ylo;
 
     // Four wheels: fit a circle to the lowest band at each corner. A tyre sits
@@ -2063,7 +2226,7 @@ bool Renderer::loadImportedModels(const AssetLoader& loader) {
     bool wok[4] = {false, false, false, false};
     int wn = 0;
     std::vector<uint32_t> sel;
-    for (int q = 0; q < 4 && wn < 4; q++) {
+    for (int q = 0; q < 4 && wn < 4 && !def.isBuilding; q++) {
       const float sx = (q & 1) ? 1.0f : -1.0f;
       const float sz = (q & 2) ? 1.0f : -1.0f;
       double cxs = 0, czs = 0;
@@ -2192,7 +2355,7 @@ bool Renderer::loadImportedModels(const AssetLoader& loader) {
       if (m.nrm) glDeleteTextures(1, &m.nrm);
       continue;
     }
-    std::printf("imported %s: %d tris, %d wheels, r=%.3f\n", def.name,
+    std::printf("imported %s: %d tris, %d wheels, r=%.3f\n", def.name.c_str(),
                 (m.indexCount + m.wheelIndexCount) / 3, m.wheelCount, m.wheelR);
     imported_.push_back(m);
   }
@@ -2253,24 +2416,79 @@ void Renderer::buildImportedInstances(const Game& game) {
     count++;
   }
 
-  // Place the imported GLB buildings once, near the player's start, so the
-  // skyline mixes real 3D models with the procedural ones (GTA-like variety).
-  if (!buildingsPlaced_) {
-    buildAnchorX_ = game.px;
-    buildAnchorZ_ = game.pz;
-    buildingsPlaced_ = true;
+  // CC0 GLB buildings are drawn by the instanced pass (see drawCity).
+  buildCityDraws(game);
+}
+
+void Renderer::planCityModels(const MapData& map) {
+  cityPlans_.clear();
+  replacedBuilding_.assign(map.buildings.size(), 0);
+  if (imported_.empty() || map.buildings.empty()) return;
+
+  // Model slots per kind, so a temple never gets a warehouse mesh.
+  std::vector<int> byKind[CK_COUNT];
+  for (size_t i = 0; i < imported_.size(); i++) {
+    const ImportedModel& m = imported_[i];
+    if (m.isBuilding && m.kind >= 0 && m.kind < CK_COUNT) byKind[m.kind].push_back(static_cast<int>(i));
   }
-  int bcount = 0;
-  for (size_t mi = 0; mi < imported_.size(); ++mi) {
-    if (!imported_[mi].isBuilding) continue;
-    const float scale = imported_[mi].length / imported_[mi].meshLength;
-    const float ox = buildAnchorX_ + 22.0f + bcount * 20.0f;
-    const float oz = buildAnchorZ_ + 14.0f + (bcount % 2) * 9.0f;
-    importedInst_.push_back(
-        {static_cast<int>(mi), ox, -imported_[mi].meshMinY * scale, oz,
-         bcount * 0.6f, scale});
-    bcount++;
+  size_t usable = 0;
+  for (int k = 0; k < CK_COUNT; k++) usable += byKind[k].size();
+  if (usable == 0) return;
+
+  for (size_t i = 0; i < map.buildings.size(); i++) {
+    const Building& b = map.buildings[i];
+    if (b.ptCount < 3) continue;
+    // One building in eight: a real mesh, the rest stay procedural. Enough
+    // variety to read as a real city, light enough for a phone GPU.
+    uint32_t hh = static_cast<uint32_t>(i) * 2654435761u;
+    hh ^= hh >> 13;
+    hh *= 2246822519u;
+    hh ^= hh >> 15;
+    if (hh % 3u != 0u) continue;
+
+    const CityKind ck = cityKindForBuilding(b.kind, b.height);
+    if (ck == CK_NONE || byKind[ck].empty()) continue;
+    const int mi = byKind[ck][(hh >> 8) % byKind[ck].size()];
+    const ImportedModel& m = imported_[mi];
+
+    float xlo = 1e9f, xhi = -1e9f, zlo = 1e9f, zhi = -1e9f;
+    double cxs = 0, czs = 0;
+    float bestLen = 0.0f, bx = 0.0f, bz = 1.0f;
+    for (uint32_t k = 0; k < b.ptCount; k++) {
+      const RoadPt& p = map.buildPts[b.firstPt + k];
+      const RoadPt& q = map.buildPts[b.firstPt + (k + 1) % b.ptCount];
+      xlo = std::min(xlo, p.x);
+      xhi = std::max(xhi, p.x);
+      zlo = std::min(zlo, p.z);
+      zhi = std::max(zhi, p.z);
+      cxs += p.x;
+      czs += p.z;
+      const float len = std::hypot(q.x - p.x, q.z - p.z);
+      if (len > bestLen) {
+        bestLen = len;
+        bx = q.x - p.x;
+        bz = q.z - p.z;
+      }
+    }
+    const float w = xhi - xlo, d = zhi - zlo;
+    if (w < 4.0f || d < 4.0f) continue;
+
+    const float targetH = clampf(b.height, 5.0f, 132.0f);
+    const float hScale = targetH / m.meshHeight;
+    // Never let the model grow past the footprint, or it covers the street.
+    const float fScale = std::max(w, d) / std::max(m.meshSpanX, m.meshSpanZ);
+    CityPlan plan;
+    plan.model = mi;
+    plan.building = static_cast<int>(i);
+    plan.x = static_cast<float>(cxs / b.ptCount);
+    plan.z = static_cast<float>(czs / b.ptCount);
+    plan.heading = std::atan2(bx, bz);
+    plan.scale = std::min(hScale, fScale * 1.05f);
+    cityPlans_.push_back(plan);
+    replacedBuilding_[i] = 1;
   }
+  std::printf("city models: %zu of %zu buildings draw a downloaded CC0 mesh\n",
+              cityPlans_.size(), map.buildings.size());
 }
 
 void Renderer::drawImported(const M4& vp, const V3& eye, const V3& sunN,
@@ -2344,6 +2562,7 @@ void Renderer::drawImportedShadow(const M4& lightVp) {
   glUseProgram(shadowProg_);
   for (const ImportedInst& in : importedInst_) {
     const ImportedModel& m = imported_[in.model];
+    if (m.isBuilding && !in.shadow) continue;
     const M4 model = matMul(matMul(matTranslate(v3(in.x, in.y, in.z)),
                                     matRotY(in.heading)),
                             matScale(v3(in.scale, in.scale, in.scale)));
@@ -2362,8 +2581,118 @@ void Renderer::drawImportedShadow(const M4& lightVp) {
   }
 }
 
-void Renderer::makeExplosionTexture() {
-  const int S = 64;
+// Picks the buildings that draw a downloaded CC0 mesh this frame, nearest
+// first, and builds one instance matrix block per model.
+void Renderer::buildCityDraws(const Game& game) {
+  cityDraws_.clear();
+  cityInstData_.clear();
+  if (cityPlans_.empty() || imported_.empty()) return;
+
+  cityCand_.clear();
+  const float reach = 260.0f;
+  for (size_t i = 0; i < cityPlans_.size(); i++) {
+    const CityPlan& p = cityPlans_[i];
+    const float dx = p.x - game.camX, dz = p.z - game.camZ;
+    const float d2 = dx * dx + dz * dz;
+    if (d2 > reach * reach) continue;
+    cityCand_.push_back({d2, static_cast<int>(i)});
+  }
+  if (cityCand_.empty()) return;
+  std::sort(cityCand_.begin(), cityCand_.end(),
+            [](const CityCand& a, const CityCand& b) { return a.d2 < b.d2; });
+  const size_t kMaxCityInstances = 180;
+  const size_t n = std::min(cityCand_.size(), kMaxCityInstances);
+
+  std::vector<int> countPer(imported_.size(), 0);
+  for (size_t k = 0; k < n; k++) countPer[cityPlans_[cityCand_[k].idx].model]++;
+  std::vector<int> writeAt(imported_.size(), -1);
+  int cursor = 0;
+  for (size_t m = 0; m < imported_.size(); m++) {
+    if (countPer[m] <= 0) continue;
+    CityDraw d;
+    d.model = static_cast<int>(m);
+    d.first = cursor;
+    d.count = countPer[m];
+    cityDraws_.push_back(d);
+    writeAt[m] = cursor;
+    cursor += countPer[m];
+  }
+  cityInstData_.assign(static_cast<size_t>(cursor) * 16, 0.0f);
+  for (size_t k = 0; k < n; k++) {
+    const CityPlan& p = cityPlans_[cityCand_[k].idx];
+    const M4 model = matMul(matMul(matTranslate(v3(p.x, 0.0f, p.z)), matRotY(p.heading)),
+                            matScale(v3(p.scale, p.scale, p.scale)));
+    float* dst = &cityInstData_[static_cast<size_t>(writeAt[p.model]) * 16];
+    std::memcpy(dst, model.m, 16 * sizeof(float));
+    writeAt[p.model]++;
+  }
+}
+
+// One draw call per building model. depthOnly reuses the same pass for the sun
+// shadow map, so the meshes cast real shadows too.
+void Renderer::drawCity(const M4& vp, const V3& eye, const V3& sunN, const V3& fogColor,
+                        float day, float night, float sunI, bool depthOnly) {
+  if (cityDraws_.empty() || !cityProg_ || !cityInstVbo_) return;
+  glUseProgram(cityProg_);
+  glUniformMatrix4fv(uCityVp_, 1, GL_FALSE, vp.m);
+  glUniform1i(uCityDepth_, depthOnly ? 1 : 0);
+  if (!depthOnly) {
+    glUniform3f(uCityCam_, eye.x, eye.y, eye.z);
+    glUniform3f(uCitySun_, sunN.x, sunN.y, sunN.z);
+    glUniform1f(uCitySunI_, sunI);
+    glUniform3f(uCityFogColor_, fogColor.x, fogColor.y, fogColor.z);
+    glUniform1f(uCityFog_, kFogDensity);
+    const V3 dayColor = {0.10f + 0.90f * day, 0.12f + 0.88f * day,
+                         0.22f + 0.78f * day};
+    glUniform3f(uCityDay_, dayColor.x, dayColor.y, dayColor.z);
+    glUniform1f(uCityNight_, night);
+    glUniform1i(uCityAlb_, 0);
+    glUniform1i(uCityOrm_, 1);
+    glUniform1i(uCityNrm_, 2);
+  }
+  glBindBuffer(GL_ARRAY_BUFFER, cityInstVbo_);
+  glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(cityInstData_.size() * sizeof(float)),
+               cityInstData_.data(), GL_DYNAMIC_DRAW);
+
+  for (const CityDraw& d : cityDraws_) {
+    const ImportedModel& m = imported_[d.model];
+    if (!depthOnly) {
+      glActiveTexture(GL_TEXTURE0);
+      glBindTexture(GL_TEXTURE_2D, m.alb);
+      glActiveTexture(GL_TEXTURE1);
+      glBindTexture(GL_TEXTURE_2D, m.orm);
+      glActiveTexture(GL_TEXTURE2);
+      glBindTexture(GL_TEXTURE_2D, m.nrm);
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, m.vbo);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 32, nullptr);
+    glEnableVertexAttribArray(4);
+    glVertexAttribPointer(4, 3, GL_FLOAT, GL_FALSE, 32, reinterpret_cast<void*>(12));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 32, reinterpret_cast<void*>(24));
+    glBindBuffer(GL_ARRAY_BUFFER, cityInstVbo_);
+    for (int c = 0; c < 4; c++) {
+      glEnableVertexAttribArray(8 + c);
+      glVertexAttribPointer(8 + c, 4, GL_FLOAT, GL_FALSE, 64,
+                            reinterpret_cast<void*>(static_cast<size_t>(d.first) * 64 +
+                                                   static_cast<size_t>(c) * 16));
+      glVertexAttribDivisor(8 + c, 1);
+    }
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m.ibo);
+    glDrawElementsInstanced(GL_TRIANGLES, m.indexCount, GL_UNSIGNED_INT, nullptr, d.count);
+  }
+  for (int i = 8; i <= 11; i++) {
+    glVertexAttribDivisor(i, 0);
+    glDisableVertexAttribArray(i);
+  }
+  glDisableVertexAttribArray(0);
+  glDisableVertexAttribArray(1);
+  glDisableVertexAttribArray(4);
+  glActiveTexture(GL_TEXTURE0);
+}
+
+void Renderer::makeExplosionTexture() {  const int S = 64;
   std::vector<uint8_t> pix(S * S * 4, 0);
   for (int y = 0; y < S; y++) {
     for (int x = 0; x < S; x++) {
@@ -2400,8 +2729,6 @@ void Renderer::updateExplosions(const Game& game, float timeSeconds) {
     explosions_.push_back({game.px - 12.0f, 0.5f, game.pz - 18.0f, timeSeconds + 0.6f,
                           4.0f});
     explodedOnce_ = true;
-    buildAnchorX_ = game.px;
-    buildAnchorZ_ = game.pz;
   }
   // Crash trigger.
   const float sp = game.speedKmh();
@@ -3164,6 +3491,7 @@ void Renderer::draw(const Game& game, const HudState& hud, float timeSeconds) {
     drawActorInstances(lightVp, true, camEye, sunN, fogColor, day, night, shadowStrength,
                        lightVp, sunI);
     drawImportedShadow(lightVp);
+    drawCity(lightVp, camEye, sunN, fogColor, day, night, sunI, true);
     glDisableVertexAttribArray(0);
     glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
     glViewport(0, 0, width_, height_);
@@ -3390,6 +3718,9 @@ void Renderer::draw(const Game& game, const HudState& hud, float timeSeconds) {
 
   // Imported mint.gg cars (CC0) for the player and nearby traffic.
   drawImported(vp, eye, sunN, fogColor, day, night, sunI);
+
+  // Real buildings from the downloaded CC0 meshes, instanced.
+  drawCity(vp, eye, sunN, fogColor, day, night, sunI, false);
 
   // Explosions: fire + smoke billboards.
   drawExplosions(vp, eye, timeSeconds);
