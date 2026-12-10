@@ -80,7 +80,7 @@ void buildPedMesh(int variant, MeshData* out);
 void buildPlaneMesh(int variant, MeshData* out);
 
 constexpr int kVehicleVariants = 100;
-constexpr int kPedVariants = 100;
+constexpr int kPedVariants = 300;   // Khmer people: faces, clothes and builds
 constexpr int kPlaneVariants = 2;
 
 // First and last variant index of each kind (spawning weights use them).

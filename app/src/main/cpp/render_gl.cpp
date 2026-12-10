@@ -1807,6 +1807,21 @@ void Renderer::buildActorInstances(const Game& game) {
          wrap(game.elapsed * c.speed / sp.wheelR));
   }
 
+  // A driver in every car near the camera. Cambodia drives on the right seat,
+  // so the figure sits to the right of the car centre.
+  for (size_t ci = 0; ci < game.traffic.size(); ci++) {
+    const TrafficCar& c = game.traffic[ci];
+    const float dx = c.x - game.camX, dz = c.z - game.camZ;
+    if (dx * dx + dz * dz > 130.0f * 130.0f) continue;
+    const int v = static_cast<int>((ci * 37u + 11u) % static_cast<unsigned>(kPedVariants));
+    const float rx = std::cos(c.heading), rz = -std::sin(c.heading);
+    const float seatX = c.x + rx * 0.33f + std::sin(c.heading) * 0.12f;
+    const float seatZ = c.z + rz * 0.33f + std::cos(c.heading) * 0.12f;
+    const M4 seat = matMul(actorMatrix(seatX, 0.30f, seatZ, c.heading),
+                           matScale(v3(0.62f, 0.62f, 0.62f)));
+    push(kVehicleVariants + v, seat, pedPalette(v), 0.0f);
+  }
+
   // Pedestrians: instanced 3D people with animated legs and arms.
   for (const Pedestrian& p : game.peds) {
     const float dx = p.x - game.camX, dz = p.z - game.camZ;

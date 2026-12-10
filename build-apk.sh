@@ -138,7 +138,7 @@ echo "[7/8] aapt2 link"
   --manifest app/src/main/AndroidManifest.xml \
   -A "$STAGE" \
   --min-sdk-version "$API" --target-sdk-version 34 \
-  --version-code 12 --version-name 2.1
+  --version-code 13 --version-name 2.2
 (cd "$BUILD" && zip -q base.apk classes.dex lib/arm64-v8a/lib$LIB.so lib/armeabi-v7a/lib$LIB.so)
 
 # Fail the build if the libraries are not at the path Android expects.

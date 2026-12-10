@@ -118,6 +118,29 @@ struct MB {
     }
   }
 
+  // Tapered tube along Y with rounded caps: arms, legs, necks and heads.
+  // Carries a bone and a pivot so the limbs still swing when walking.
+  void tubeY(float cx, float y0, float y1, float cz, float r0, float r1, int sides,
+             float mat, float bone = BONE_STATIC, const float* piv = kZero) {
+    for (int i = 0; i < sides; i++) {
+      const float a0 = 6.2831853f * i / sides;
+      const float a1 = 6.2831853f * (i + 1) / sides;
+      const float c0 = std::cos(a0), s0 = std::sin(a0);
+      const float c1 = std::cos(a1), s1 = std::sin(a1);
+      const float na = (a0 + a1) * 0.5f;
+      const float nx = std::cos(na), nz = std::sin(na);
+      const float p0[3] = {cx + c0 * r0, y0, cz + s0 * r0};
+      const float p1[3] = {cx + c1 * r0, y0, cz + s1 * r0};
+      const float p2[3] = {cx + c1 * r1, y1, cz + s1 * r1};
+      const float p3[3] = {cx + c0 * r1, y1, cz + s0 * r1};
+      quad(p0, p1, p2, p3, nx, 0, nz, mat, bone, piv);
+      const float b0[3] = {cx, y0, cz};
+      const float t0[3] = {cx, y1, cz};
+      tri(b0, p1, p0, 0, -1, 0, mat, bone, piv);
+      tri(t0, p3, p2, 0, 1, 0, mat, bone, piv);
+    }
+  }
+
   // Tapered tube along Z (fuselage, engine nacelles).
   void tubeZ(float cx, float cy, float z0, float z1, float r0, float r1, int sides,
              float mat) {
@@ -329,9 +352,10 @@ Palette vehiclePalette(int variant) {
 }
 
 Palette pedPalette(int variant) {
+  // Cambodian skin tones: light brown to deep brown.
   static const float kSkin[][3] = {
-      {0.87f, 0.70f, 0.57f}, {0.82f, 0.63f, 0.48f}, {0.74f, 0.55f, 0.40f},
-      {0.64f, 0.46f, 0.32f}, {0.53f, 0.37f, 0.25f}, {0.42f, 0.29f, 0.20f},
+      {0.74f, 0.55f, 0.40f}, {0.68f, 0.49f, 0.35f}, {0.61f, 0.43f, 0.30f},
+      {0.54f, 0.38f, 0.26f}, {0.47f, 0.33f, 0.22f}, {0.40f, 0.28f, 0.19f},
   };
   static const float kShirt[][3] = {
       {0.90f, 0.90f, 0.92f}, {0.10f, 0.12f, 0.16f}, {0.55f, 0.08f, 0.10f},
@@ -590,64 +614,72 @@ void buildPedMesh(int variant, MeshData* out) {
   const float headR = headH * 0.5f;
   const float tw = 0.150f * b * u;
   const float td = 0.092f * b * u;
-  const float legW = 0.062f * b * u;
-  const float legD = 0.072f * b * u;
-  const float legX = tw * 0.55f;
-  const float armW = 0.043f * b * u;
-  const float armD = 0.050f * b * u;
+  const float torsoR = (tw + td) * 0.62f;
+  const float legR = 0.058f * b * u;
+  const float legX = tw * 0.52f;
+  const float armR = 0.040f * b * u;
   const float armL = (shoulderY - hipY) * 0.94f;
 
-  // Torso and hips.
-  m.box(0, (hipY + shoulderY) * 0.5f, 0, tw, (shoulderY - hipY) * 0.5f, td, MAT_CLOTH);
-  m.box(0, hipY + 0.01f, 0, tw * 0.94f, hipY * 0.10f, td * 0.96f, MAT_PANTS);
+  // Round body parts: tubes instead of boxes, so a person no longer reads as
+  // a stack of cubes. The limbs keep their bones and swing when walking.
+  m.tubeY(0, hipY, shoulderY, 0, torsoR * 0.92f, torsoR * 1.06f, 10, MAT_CLOTH);
+  m.tubeY(0, hipY - 0.035f, hipY + 0.05f, 0, torsoR * 0.96f, torsoR * 0.96f, 10,
+          MAT_PANTS);
+  m.tubeY(0, shoulderY - 0.03f, shoulderY + 0.035f, 0, torsoR * 1.08f, torsoR * 0.86f, 10,
+          MAT_CLOTH);
 
-  // Legs, animated around the hip joint. Each leg is one piece plus a foot.
+  // Legs.
   for (int s = -1; s <= 1; s += 2) {
     const float piv[3] = {s * legX, hipY, 0.0f};
     const float bone = s < 0 ? BONE_LEG_L : BONE_LEG_R;
-    const float len = hipY - 0.055f;
-    m.box(s * legX, hipY - len * 0.5f, 0, legW, len * 0.5f, legD, MAT_PANTS, bone, piv);
-    m.box(s * legX, 0.045f, 0.045f, legW * 1.02f, 0.045f, legD * 1.55f,
+    const float len = hipY - 0.06f;
+    m.tubeY(s * legX, hipY - len, hipY, 0, legR * 0.80f, legR, 8, MAT_PANTS, bone, piv);
+    m.box(s * legX, 0.045f, 0.045f, legR * 1.05f, 0.045f, legR * 2.3f,
           bit(2) ? MAT_PANTS : MAT_RUBBER, bone, piv);
   }
   // Arms.
   for (int s = -1; s <= 1; s += 2) {
-    const float piv[3] = {s * (tw + armW * 0.6f), shoulderY - 0.01f, 0.0f};
+    const float piv[3] = {s * (tw + armR * 0.7f), shoulderY - 0.01f, 0.0f};
     const float bone = s < 0 ? BONE_ARM_L : BONE_ARM_R;
-    m.box(s * (tw + armW * 0.6f), shoulderY - armL * 0.5f, 0, armW, armL * 0.5f, armD,
-          bit(3) ? MAT_CLOTH : MAT_SKIN, bone, piv);
-    m.box(s * (tw + armW * 0.6f), shoulderY - armL - 0.02f, 0.01f, armW * 1.05f, 0.045f,
-          armD * 1.05f, MAT_SKIN, bone, piv);
+    m.tubeY(s * (tw + armR * 0.7f), shoulderY - armL, shoulderY, 0, armR * 0.82f, armR,
+            8, bit(3) ? MAT_CLOTH : MAT_SKIN, bone, piv);
+    m.tubeY(s * (tw + armR * 0.7f), shoulderY - armL - 0.06f, shoulderY - armL, 0.01f,
+            armR * 0.95f, armR * 0.80f, 8, MAT_SKIN, bone, piv);
   }
-  // Shoulders (deltoids).
-  for (int s = -1; s <= 1; s += 2)
-    m.box(s * (tw * 0.86f), shoulderY, 0, armW * 1.3f, 0.05f, armD * 1.1f, MAT_CLOTH);
 
-  // Neck, head, hair, then the accessory for this variant.
-  m.box(0, shoulderY + 0.045f, 0, 0.048f * u, 0.045f, 0.048f * u, MAT_SKIN);
+  // Neck, head and hair.
+  m.tubeY(0, shoulderY, shoulderY + 0.06f, 0, 0.046f * u, 0.042f * u, 8, MAT_SKIN);
   const float headY = shoulderY + headH * 0.55f;
-  m.box(0, headY, 0.004f, headR * 0.92f, headH * 0.5f, headR, MAT_SKIN);
-  m.box(0, headY + headH * 0.42f, -headR * 0.10f, headR * 0.96f, headH * 0.14f,
-        headR * 1.02f, MAT_HAIR);
-  if (bit(4)) m.box(0, headY + headH * 0.10f, -headR * 0.96f, headR * 0.92f,
-                    headH * 0.42f, 0.020f, MAT_HAIR);   // long hair
+  m.tubeY(0, headY - headH * 0.50f, headY + headH * 0.34f, 0.004f, headR * 0.84f,
+          headR * 0.92f, 10, MAT_SKIN);
+  m.tubeY(0, headY + headH * 0.30f, headY + headH * 0.54f, 0.004f, headR * 0.92f,
+          headR * 0.40f, 10, MAT_HAIR);
+  if (bit(4)) {
+    m.tubeY(0, headY - headH * 0.55f, headY + headH * 0.42f, -headR * 0.70f,
+            headR * 0.52f, headR * 0.60f, 8, MAT_HAIR);   // long hair
+  }
 
-  switch (variant % 5) {
+  switch (variant % 6) {
     case 1:   // cap with a brim
-      m.box(0, headY + headH * 0.48f, 0.0f, headR * 1.02f, headH * 0.10f, headR * 1.04f,
-            MAT_CLOTH);
+      m.tubeY(0, headY + headH * 0.40f, headY + headH * 0.58f, 0.004f, headR * 0.98f,
+              headR * 0.78f, 10, MAT_CLOTH);
       m.box(0, headY + headH * 0.40f, headR * 0.92f, headR * 0.92f, 0.014f, headR * 0.32f,
             MAT_CLOTH);
       break;
     case 2:   // backpack
-      m.box(0, (hipY + shoulderY) * 0.52f, -td - 0.085f * u, tw * 0.72f,
+      m.box(0, (hipY + shoulderY) * 0.52f, -td - 0.085f * u, tw * 0.62f,
             (shoulderY - hipY) * 0.30f, 0.075f * u, MAT_METAL);
       break;
     case 3:   // shoulder bag
       m.box(tw * 0.9f, hipY + 0.10f, 0.02f, 0.05f, 0.09f, 0.10f, MAT_RUBBER);
       break;
-    case 4:   // long skirt / krama wrap
-      m.box(0, hipY * 0.62f, 0, tw * 1.02f, hipY * 0.38f, td * 1.10f, MAT_CLOTH);
+    case 4:   // krama scarf around the neck
+      m.tubeY(0, shoulderY + 0.005f, shoulderY + 0.08f, 0, torsoR * 0.72f,
+              torsoR * 0.62f, 10, MAT_PANTS);
+      break;
+    case 5:   // sarong / long skirt
+      m.tubeY(0, hipY * 0.26f, hipY + 0.02f, 0, torsoR * 1.16f, torsoR * 0.98f, 10,
+              MAT_CLOTH);
       break;
     default:
       break;
