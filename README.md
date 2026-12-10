@@ -40,3 +40,12 @@ Run JVM simulation and asset-loading unit tests:
 ## Data & Credits
 
 Map data © OpenStreetMap contributors (ODbL 1.0). Asset attributions and licenses are documented in `app/src/main/assets/CREDITS.txt`.
+
+
+## Startup diagnostics update
+
+- EGL config selection no longer requires multisampling; it prefers an RGBA8 OpenGL ES 3 config with a 16-bit depth buffer for broader Android GPU compatibility.
+- If an ES3 config/context cannot be created, the Compose UI receives a readable graphics startup error instead of relying only on a blank surface.
+- Renderer initialization errors now include the exception class and message, while Logcat retains the full stack trace under `PPDriveRenderer`.
+- The renderer logs the detected OpenGL version and GPU renderer after surface creation.
+- This update improves compatibility and diagnostics; a successful CI build does not prove that every device GPU can create the runtime GL context.

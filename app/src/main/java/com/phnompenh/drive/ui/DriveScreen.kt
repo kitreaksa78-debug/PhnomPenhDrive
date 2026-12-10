@@ -50,66 +50,118 @@ import javax.microedition.khronos.egl.EGL10
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.egl.EGLDisplay
 
-private class DriveEglConfigChooser : GLSurfaceView.EGLConfigChooser {
+private class DriveEglConfigChooser(private val onEglError: (String) -> Unit) : GLSurfaceView.EGLConfigChooser {
     companion object {
-        private const val EGL_OPENGL_ES3_BIT = 0x0040
+        // EGL_OPENGL_ES3_BIT_KHR. The renderer uses GLES30 and therefore requires ES 3.
+        private const val EGL_OPENGL_ES3_BIT_KHR = 0x0040
     }
 
     override fun chooseConfig(egl: EGL10, display: EGLDisplay): EGLConfig {
-        val depthOptions = intArrayOf(24, 16, 0)
-        val sampleOptions = intArrayOf(2, 0)
-        val configs = arrayOfNulls<EGLConfig>(1)
-        val numConfig = IntArray(1)
-        val value = IntArray(1)
-
-        for (samples in sampleOptions) {
-            for (depth in depthOptions) {
-                val attrs = intArrayOf(
-                    EGL10.EGL_SURFACE_TYPE, EGL10.EGL_WINDOW_BIT,
-                    EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
-                    EGL10.EGL_RED_SIZE, 8,
-                    EGL10.EGL_GREEN_SIZE, 8,
-                    EGL10.EGL_BLUE_SIZE, 8,
-                    EGL10.EGL_DEPTH_SIZE, depth,
-                    EGL10.EGL_SAMPLE_BUFFERS, if (samples > 0) 1 else 0,
-                    EGL10.EGL_SAMPLES, samples,
-                    EGL10.EGL_NONE
-                )
-                if (egl.eglChooseConfig(display, attrs, configs, 1, numConfig) && numConfig[0] > 0) {
-                    val candidate = configs[0] ?: continue
-                    egl.eglGetConfigAttrib(display, candidate, EGL10.EGL_DEPTH_SIZE, value)
-                    if (value[0] >= depth) {
-                        return candidate
-                    }
-                }
-            }
-        }
-
-        val fallback = intArrayOf(
+        // Avoid MSAA/depth-24 requirements: several mobile EGL drivers expose ES3
+        // only with a 16-bit depth buffer and no multisample buffers.
+        val attrs = intArrayOf(
             EGL10.EGL_SURFACE_TYPE, EGL10.EGL_WINDOW_BIT,
-            EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+            EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR,
             EGL10.EGL_RED_SIZE, 8,
             EGL10.EGL_GREEN_SIZE, 8,
             EGL10.EGL_BLUE_SIZE, 8,
+            EGL10.EGL_ALPHA_SIZE, 8,
             EGL10.EGL_DEPTH_SIZE, 16,
             EGL10.EGL_NONE
         )
-        egl.eglChooseConfig(display, fallback, configs, 1, numConfig)
-        return configs[0] ?: throw IllegalStateException("No OpenGL ES 3 EGLConfig available")
+
+        val count = IntArray(1)
+        val countOk = egl.eglChooseConfig(display, attrs, null, 0, count)
+        if (!countOk || count[0] <= 0) {
+            val eglError = egl.eglGetError().toString(16)
+            onEglError("EGL_CONFIG_ERROR: No OpenGL ES 3 RGBA8/depth16 config (EGL error 0x$eglError). Trying a minimal config to report context support.")
+            val fallbackAttrs = intArrayOf(
+                EGL10.EGL_SURFACE_TYPE, EGL10.EGL_WINDOW_BIT,
+                EGL10.EGL_RENDERABLE_TYPE, 4, // ES2 config only as a diagnostic fallback
+                EGL10.EGL_RED_SIZE, 5,
+                EGL10.EGL_GREEN_SIZE, 6,
+                EGL10.EGL_BLUE_SIZE, 5,
+                EGL10.EGL_NONE
+            )
+            val fallbackCount = IntArray(1)
+            if (egl.eglChooseConfig(display, fallbackAttrs, null, 0, fallbackCount) && fallbackCount[0] > 0) {
+                val fallbackConfigs = arrayOfNulls<EGLConfig>(fallbackCount[0])
+                val fallbackFound = IntArray(1)
+                if (egl.eglChooseConfig(display, fallbackAttrs, fallbackConfigs, fallbackConfigs.size, fallbackFound) && fallbackFound[0] > 0) {
+                    return fallbackConfigs[0]!!
+                }
+            }
+            throw IllegalStateException("EGL_CONFIG_ERROR: No usable EGL window config. EGL error 0x$eglError")
+        }
+
+        val configs = arrayOfNulls<EGLConfig>(count[0])
+        val found = IntArray(1)
+        if (!egl.eglChooseConfig(display, attrs, configs, configs.size, found) || found[0] <= 0) {
+            val eglError = egl.eglGetError().toString(16)
+            onEglError("EGL_CONFIG_ERROR: EGL reported ${count[0]} configs but returned none (EGL error 0x$eglError).")
+            throw IllegalStateException("EGL_CONFIG_ERROR: ES3 config enumeration failed (EGL error 0x$eglError)")
+        }
+
+        // Prefer a real depth buffer; do not require MSAA on low-end devices.
+        var best: EGLConfig? = null
+        var bestScore = Int.MIN_VALUE
+        val value = IntArray(1)
+        for (i in 0 until found[0]) {
+            val candidate = configs[i] ?: continue
+            egl.eglGetConfigAttrib(display, candidate, EGL10.EGL_DEPTH_SIZE, value)
+            val depth = value[0]
+            egl.eglGetConfigAttrib(display, candidate, EGL10.EGL_ALPHA_SIZE, value)
+            val alpha = value[0]
+            val score = depth * 10 + alpha
+            if (score > bestScore) {
+                best = candidate
+                bestScore = score
+            }
+        }
+        return best ?: run {
+            onEglError("EGL_CONFIG_ERROR: ES3 config list contained no usable config.")
+            throw IllegalStateException("EGL_CONFIG_ERROR: ES3 config list contained no usable config")
+        }
+    }
+}
+
+private class DriveEglContextFactory(
+    private val onEglError: (String) -> Unit
+) : GLSurfaceView.EGLContextFactory {
+    override fun createContext(egl: EGL10, display: EGLDisplay, config: EGLConfig): javax.microedition.khronos.egl.EGLContext {
+        val context = egl.eglCreateContext(
+            display,
+            config,
+            EGL10.EGL_NO_CONTEXT,
+            intArrayOf(0x3098, 3, EGL10.EGL_NONE)
+        )
+        if (context == EGL10.EGL_NO_CONTEXT) {
+            val error = egl.eglGetError().toString(16)
+            onEglError("EGL_CONTEXT_ERROR: OpenGL ES 3 context creation failed (EGL error 0x$error).")
+        }
+        return context
+    }
+
+    override fun destroyContext(egl: EGL10, display: EGLDisplay, context: javax.microedition.khronos.egl.EGLContext) {
+        if (!egl.eglDestroyContext(display, context)) {
+            onEglError("EGL_CONTEXT_ERROR: eglDestroyContext failed (EGL error 0x${egl.eglGetError().toString(16)}).")
+        }
     }
 }
 
 private class DriveGLSurfaceView(
     context: Context,
     private val inputController: DriveInputController,
-    renderer: PhnomPenhRenderer
+    renderer: PhnomPenhRenderer,
+    private val onEglError: (String) -> Unit
 ) : GLSurfaceView(context) {
     init {
         setEGLContextClientVersion(3)
-        setEGLConfigChooser(DriveEglConfigChooser())
-        preserveEGLContextOnPause = true
+        setEGLConfigChooser(DriveEglConfigChooser(onEglError))
+        setEGLContextFactory(DriveEglContextFactory(onEglError))
         setRenderer(renderer)
         renderMode = RENDERMODE_CONTINUOUSLY
+        preserveEGLContextOnPause = false
     }
 
     override fun performClick(): Boolean {
@@ -142,7 +194,7 @@ fun DriveScreen(
         if (!isReady && errorMessage == null) {
             delay(120_000L)
             if (!isReady && errorMessage == null) {
-                errorMessage = "The 3D world did not finish loading within 2 minutes. Please close and reopen the game. If this repeats, send the GitHub Actions build log and an Android logcat report."
+                errorMessage = "STARTUP_TIMEOUT: The OpenGL renderer did not report Ready within 120 seconds. The app is still running, but the graphics/world initialization is stuck. Send an Android logcat report filtered by PPDriveRenderer and GLSurfaceView."
             }
         }
     }
@@ -179,7 +231,12 @@ fun DriveScreen(
         )
     }
     val glView = remember(context, renderer) {
-        DriveGLSurfaceView(context, inputController, renderer)
+        DriveGLSurfaceView(context, inputController, renderer) { message ->
+            mainHandler.post {
+                errorMessage = "GRAPHICS STARTUP ERROR\n$message\n\nThis device could not create the OpenGL ES 3 display surface."
+                isReady = false
+            }
+        }
     }
 
     DisposableEffect(lifecycleOwner, glView) {
@@ -326,6 +383,12 @@ fun DriveScreen(
                                 text = msg,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "Diagnostic tag: PPDriveRenderer / GLSurfaceView",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary
                             )
                         }
                     }
