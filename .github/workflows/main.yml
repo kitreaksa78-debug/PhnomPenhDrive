@@ -51,9 +51,37 @@ jobs:
           echo "Downloaded GLB source assets and generated runtime meshes:"
           ls -lh app/src/main/assets/models/mint/
 
-      - name: Build release APK
-        run: ./gradlew --no-daemon --stacktrace assembleRelease
+      - name: Build release APK (capture full diagnostics)
+        shell: bash
+        run: |
+          set -o pipefail
+          set +e
+          ./gradlew --no-daemon --console=plain --warning-mode all --stacktrace assembleRelease 2>&1 | tee build-release.log
+          BUILD_STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ "$BUILD_STATUS" -ne 0 ]; then
+            echo ""
+            echo "================ ROOT-CAUSE DIAGNOSTICS ================"
+            echo "Likely failure locations (with surrounding lines):"
+            if grep -n -E -i "What went wrong:|Execution failed for task| e: | error:|Caused by:|Could not resolve|Could not find|FAILURE: Build failed|Manifest merger failed|Duplicate class|No matching variant|requires Java|Unsupported class file" build-release.log | tail -n 35; then
+              :
+            else
+              echo "No standard Gradle error marker found. Last 120 lines follow:"
+            fi
+            echo "---------------- LAST 120 LOG LINES ----------------"
+            tail -n 120 build-release.log
+            echo "========================================================"
+            exit "$BUILD_STATUS"
+          fi
 
+      - name: Upload Gradle diagnostic log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhnomPenhDrive-Gradle-Diagnostics
+          path: build-release.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Verify APK contains downloaded GLB assets
         shell: bash
