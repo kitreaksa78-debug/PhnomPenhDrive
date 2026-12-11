@@ -40,55 +40,36 @@ LICENSE = "CC0 1.0"
 # One entry per building kind the C++ engine knows (see core_map.h,
 # BuildingKind). The first slugs are pinned so a build is reproducible; the
 # extra ones are used only when a pinned model is gone from the catalogue.
+BUILDING_TOTAL = 500   # buildings and houses the build ships
+
 KINDS = [
     {
-        "kind": "shop",
-        "quota": 22,
-        "pins": ["asian-shophouse-row", "vietnamese-tube-house"],
-        "match": r"shophouse|shop-row|tube-house|storefront|shop\b|store\b",
-    },
-    {
         "kind": "house",
-        "quota": 60,
+        "quota": 170,
         "pins": ["vietnamese-country-house", "two-storey-house"],
-        "match": r"country-house|two-storey|suburban-house|villa\b|townhouse|house\b",
+        "match": r"house|villa|home|bungalow|cabin|townhouse|residence|dwelling|cottage",
     },
     {
-        "kind": "apartment",
-        "quota": 11,
-        "pins": ["art-deco-apartment-building"],
-        "match": r"apartment|condo|residential-block|block-of-flats",
+        "kind": "shop",
+        "quota": 140,
+        "pins": ["asian-shophouse-row", "vietnamese-tube-house"],
+        "match": r"shop|store|storefront|tube-house|retail|market|kiosk|cafe|restaurant|bar\b",
     },
     {
         "kind": "tower",
-        "quota": 8,
+        "quota": 110,
         "pins": ["art-deco-skyscraper"],
-        "match": r"skyscraper|office-tower|high-rise|highrise|office-building",
+        "match": r"tower|skyscraper|high-rise|highrise|office|hotel|condo|apartment|business|corporate|bank",
     },
-    {
-        "kind": "temple",
-        "quota": 20,
-        "pins": ["angkor-wat-temple", "bayon-temple-face-tower"],
-        "match": r"pagoda|khmer|angkor|wat-au|temple|shrine",
-    },
-    {
-        "kind": "market",
-        "quota": 4,
-        "pins": ["covered-market-hall"],
-        "match": r"market-hall|market-row|street-market|supermarket-building|market",
-    },
-    {
-        "kind": "school",
-        "quota": 8,
-        "pins": ["village-school-building"],
-        "match": r"school|university|library|campus",
-    },
-    {
-        "kind": "industrial",
-        "quota": 4,
-        "pins": ["industrial-metal-warehouse"],
-        "match": r"warehouse|factory-building|depot|industrial-building",
-    },
+]
+
+# Street furniture: palm and city trees, then props and boats for the river.
+FURNITURE = [
+    {"kind": "palm", "category": "trees", "quota": 15, "match": r"palm|coconut"},
+    {"kind": "tree", "category": "trees", "quota": 45, "match": r"."},
+    {"kind": "prop", "category": "street-props", "quota": 40, "match": r"."},
+    {"kind": "prop", "category": "boats", "quota": 8,
+     "match": r"boat|canoe|ferry|sampan|dinghy"},
 ]
 
 # Vehicles, so the streets hold real cars and motorbikes instead of only the
@@ -125,8 +106,14 @@ BAD = re.compile(
     r"cottage|villa\b|castle|windmill|barn\b"
 )
 
-MAX_GLB_BYTES = 5_500_000
-MIN_GLB_BYTES = 200_000
+MAX_GLB_BYTES = 8_000_000
+MIN_GLB_BYTES = 60_000
+
+# Plants that would look wrong at the kerb of a Phnom Penh street.
+FURNITURE_BAD = re.compile(
+    r"banana|plant|bush|fern|flower|potted|pot\b|succulent|hedge|grass|bonsai|"
+    r"seedling|cactus|indoor|office|aquarium|mushroom"
+)
 
 
 def log(msg):
@@ -181,7 +168,7 @@ def candidates(catalog):
             continue
         if not (MIN_GLB_BYTES <= size <= MAX_GLB_BYTES):
             continue
-        if tris < 500 or tris > 40000:
+        if tris < 300 or tris > 60000:
             continue
         if BAD.search(slug):
             continue
@@ -190,8 +177,34 @@ def candidates(catalog):
     return out
 
 
+def furniture_candidates(catalog, category):
+    """Trees, plants, street props and boats that fit a city street."""
+    out = []
+    for rec in catalog:
+        if rec.get("category") != category:
+            continue
+        slug = rec.get("slug") or ""
+        if not slug or not rec.get("glbUrl"):
+            continue
+        if rec.get("style") != "realistic":
+            continue
+        size = rec.get("glbBytes") or 0
+        tris = rec.get("triangles") or 0
+        if not (30_000 <= size <= MAX_GLB_BYTES):
+            continue
+        if tris < 80 or tris > 60000:
+            continue
+        if BAD.search(slug):
+            continue
+        if category == "trees" and FURNITURE_BAD.search(slug):
+            continue      # houseplants and bushes are not street trees
+        out.append(rec)
+    out.sort(key=lambda r: r["slug"])
+    return out
+
+
 def select(catalog):
-    """Pick a fixed, varied set: one or two models per building kind."""
+    """Pick 500 buildings, then 60 trees and 48 street props and boats."""
     pool = candidates(catalog)
     by_slug = {r["slug"]: r for r in pool}
     chosen = []
@@ -219,6 +232,33 @@ def select(catalog):
             picked += 1
         if picked == 0:
             log("warning: no model found for kind %s" % kind["kind"])
+    log("buildings matched by kind: %d of %d planned" % (len(chosen), BUILDING_TOTAL))
+
+    # The catalogue is smaller than the plan, so top up with the remaining
+    # buildings: a mixed block still looks better than one repeated model.
+    for rec in pool:
+        if len(chosen) >= BUILDING_TOTAL:
+            break
+        if rec["slug"] in used:
+            continue
+        chosen.append(("building", rec))
+        used.add(rec["slug"])
+    if len(chosen) < BUILDING_TOTAL:
+        log("warning: only %d buildings available in the catalogue" % len(chosen))
+
+    for spec in FURNITURE:
+        picked = 0
+        pattern = re.compile(spec["match"])
+        for rec in furniture_candidates(catalog, spec["category"]):
+            if picked >= spec["quota"]:
+                break
+            if rec["slug"] in used or not pattern.search(rec["slug"]):
+                continue
+            chosen.append((spec["kind"], rec))
+            used.add(rec["slug"])
+            picked += 1
+        if picked < spec["quota"]:
+            log("warning: only %d %s models in the catalogue" % (picked, spec["kind"]))
 
     # Vehicles (cars and motorbikes) come from the same CC0 catalogue.
     by_any = {r["slug"]: r for r in catalog if r.get("slug")}

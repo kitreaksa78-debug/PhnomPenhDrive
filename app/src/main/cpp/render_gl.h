@@ -98,6 +98,13 @@ class Renderer {
   void planCityModels(const MapData& map);
   // Parked cars and motorbikes along the road edges (models/city/cars.txt).
   void planParkedVehicles(const MapData& map);
+  // Trees, street props and boats along the roads and the river.
+  void planStreetFurniture(const MapData& map);
+  // Streamed CC0 meshes: a building, tree or prop uploads when the camera
+  // comes close and gives its buffers back when it leaves.
+  bool ensureModel(int index);
+  void releaseModel(int index);
+  void updateModelResidency();
   void buildImportedInstances(const Game& game);
   void drawImported(const M4& vp, const V3& eye, const V3& sunN, const V3& fogColor,
                     float day, float night, float sunI);
@@ -175,6 +182,8 @@ class Renderer {
     int kind = -1;            // CityKind for buildings, -1 for cars
     float meshHeight = 1.0f;  // raw mesh height, metres
     float meshSpanX = 1.0f, meshSpanZ = 1.0f;   // raw mesh footprint
+    bool resident = false;    // GL buffers and textures are uploaded
+    int lastUse = 0;          // frame number of the last draw
     // Wheels split out of the mesh so they can spin about their own axle.
     unsigned int wibo = 0, wvbo = 0;
     int wheelIndexCount = 0;
@@ -200,6 +209,13 @@ class Renderer {
   std::vector<uint8_t> trafficImported_;   // 1 = drawn by the imported mesh path
   // Indices into imported_ that are real cars and motorbikes (not buildings).
   std::vector<int> carModels_;
+  // Trees and street props streamed from the CC0 catalogue.
+  std::vector<int> furnitureModels_;
+  std::vector<int> resident_;
+  std::vector<uint8_t> wanted_;
+  AssetLoader loader_;
+  std::vector<ImportedInst> propInst_;
+  std::unordered_map<uint64_t, std::vector<int>> propCells_;
   // Parked vehicles planned once from the road network. The 200 m cell index
   // keeps the per-frame scan to the few cells around the camera.
   std::vector<ImportedInst> parkedInst_;

@@ -10,3 +10,8 @@ assets_src/cc0/*.part
 
 # Cooked CC0 models: rebuilt by the build (fetch + cook), not committed.
 app/src/main/assets/models/city/
+
+# Catalogue snapshot and Python byte code.
+assets_src/cc0/catalog.json
+__pycache__/
+*.pyc

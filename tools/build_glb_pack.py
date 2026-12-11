@@ -214,7 +214,8 @@ def image_of(js, blob, tex_index):
 
 
 def solid(size, rgb):
-    return Image.new("RGB", (size, size), rgb)
+    # A flat colour needs no more than a few texels; the engine mipmaps it.
+    return Image.new("RGB", (8, 8), rgb)
 
 
 def write_pptex(img, path, size):
@@ -284,9 +285,16 @@ def cook(record, out_dir, tex_size):
     if len(pos) > 65535 * 4:
         raise ValueError("%s has too many vertices (%d)" % (src, len(pos)))
 
-    is_vehicle = record["kind"] in ("car", "bike")
-    name = ("veh_%s" % record["slug"]) if is_vehicle else (
-        "city_%s_%s" % (record["kind"], record["slug"]))
+    kind = record["kind"]
+    is_vehicle = kind in ("car", "bike")
+    if is_vehicle:
+        name = "veh_%s" % record["slug"]
+    elif kind in ("tree", "palm"):
+        name = "tree_%s" % record["slug"]
+    elif kind == "prop":
+        name = "prop_%s" % record["slug"]
+    else:
+        name = "city_%s_%s" % (kind, record["slug"])
 
     lo, hi = pos.min(axis=0), pos.max(axis=0)
     if is_vehicle and (hi[0] - lo[0]) > (hi[2] - lo[2]):
@@ -334,12 +342,12 @@ def cook(record, out_dir, tex_size):
     span = hi - lo
     print("  %-46s %6d tris  %.1f x %.1f x %.1f m (mesh units)" %
           (name, len(idx) // 3, span[0], span[1], span[2]))
-    return name, record["kind"]
+    return name, kind, float(span[0]), float(hi[1]), float(span[2])
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tex", type=int, default=512, help="texture edge in pixels")
+    ap.add_argument("--tex", type=int, default=256, help="texture edge in pixels")
     ap.add_argument("--out", default=OUT_DIR)
     args = ap.parse_args()
 
@@ -361,14 +369,16 @@ def main():
     cars = []
     for rec in records:
         try:
-            name, kind = cook(rec, args.out, args.tex)
+            name, kind, sx, sy, sz = cook(rec, args.out, args.tex)
         except Exception as exc:
             print("  FAILED %s: %s" % (rec.get("slug"), exc), file=sys.stderr)
             continue
         if kind in ("car", "bike"):
             cars.append("%s %.2f\n" % (name, rec.get("length") or 4.5))
         else:
-            lines.append("%s %s" % (name, kind))
+            # The size on the manifest lets the engine place a model without
+            # loading its mesh: buildings and trees stream in near the camera.
+            lines.append("%s %s %.3f %.3f %.3f" % (name, kind, sx, sy, sz))
     if not lines and not cars:
         print("ERROR: no model was cooked", file=sys.stderr)
         return 1

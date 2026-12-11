@@ -71,9 +71,9 @@ CC0 building, car and motorbike meshes (v2.1)
 --------------------------
 assets/models/city/ is cooked from CC0 1.0 models of mint.gg's free 3D
 catalogue, downloaded at build time by tools/fetch_cc0_glb.py.
-Current set: 136 building models (one or more per building kind the map uses:
-shophouse, tube house, house, apartment block, office tower, temple, market,
-school, warehouse) listed in assets/models/city/manifest.txt, and 12 vehicles
+Current set (v2.4): 500 building models (155 houses, 36 shops, 43 towers and
+266 general buildings), 56 street trees and palms, 48 street props and boats,
+listed in assets/models/city/manifest.txt, and 12 vehicles
 listed in assets/models/city/cars.txt (city cars, hatchback, SUV, van, pickup,
 sports car, minivan, tuk-tuk, two scooters and a motorcycle).
 The complete list of the last download is in assets_src/cc0/manifest.json.

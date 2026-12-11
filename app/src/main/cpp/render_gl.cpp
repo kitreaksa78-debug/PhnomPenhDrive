@@ -869,13 +869,13 @@ void triangulate(const std::vector<float>& px, const std::vector<float>& pz,
 // The names match models/city/manifest.txt, written by tools/build_glb_pack.py.
 enum CityKind : int {
   CK_NONE = -1, CK_SHOP = 0, CK_HOUSE, CK_APARTMENT, CK_TOWER, CK_TEMPLE,
-  CK_MARKET, CK_SCHOOL, CK_INDUSTRIAL, CK_COUNT
+  CK_MARKET, CK_SCHOOL, CK_INDUSTRIAL, CK_BUILDING, CK_COUNT
 };
 
 CityKind cityKindOf(const char* name) {
   static const char* kNames[CK_COUNT] = {"shop",        "house",      "apartment",
                                          "tower",       "temple",     "market",
-                                         "school",      "industrial"};
+                                         "school",      "industrial", "building"};
   for (int i = 0; i < CK_COUNT; i++) {
     if (std::strcmp(name, kNames[i]) == 0) return static_cast<CityKind>(i);
   }
@@ -885,11 +885,11 @@ CityKind cityKindOf(const char* name) {
 // Which cooked model kind fits a map building (see core_map.h BuildingKind).
 CityKind cityKindForBuilding(uint8_t bkind, float height) {
   switch (bkind) {
-    case BLD_SHOP: return height > 10.0f ? CK_MARKET : CK_SHOP;
-    case BLD_MARKET: return CK_MARKET;
-    case BLD_TEMPLE: return CK_TEMPLE;
-    case BLD_SCHOOL: return CK_SCHOOL;
-    case BLD_INDUSTRIAL: return CK_INDUSTRIAL;
+    case BLD_SHOP: return height > 14.0f ? CK_BUILDING : CK_SHOP;
+    case BLD_MARKET:
+    case BLD_TEMPLE:
+    case BLD_SCHOOL:
+    case BLD_INDUSTRIAL: return CK_BUILDING;
     case BLD_HOTEL:
     case BLD_APARTMENT: return height > 42.0f ? CK_TOWER : CK_APARTMENT;
     case BLD_GOVERNMENT: return height > 28.0f ? CK_TOWER : CK_APARTMENT;
@@ -1203,6 +1203,7 @@ bool Renderer::buildStaticGeometry(const Game& game) {
   // baked, because those buildings leave the procedural path.
   planCityModels(game.map);
   planParkedVehicles(game.map);
+  planStreetFurniture(game.map);
   const MapData& map = game.map;
 
   // Roads as ribbons.
@@ -2122,8 +2123,11 @@ bool Renderer::loadImportedModels(const AssetLoader& loader) {
     std::string name;
     float length;
     bool isBuilding;
-    int cityKind;   // CityKind slot for buildings, -1 for cars
+    int cityKind;   // CityKind slot for buildings, -1 cars, -2 tree, -3 palm, -4 prop
+    bool streamed = false;   // loads only when the camera comes close
+    float sx = 0.0f, sy = 0.0f, sz = 0.0f;   // cooked mesh size in metres
   };
+  loader_ = loader;   // keep the asset reader for models streamed later
   std::vector<Def> defs = {
       {"sport", 4.45f, false, -1}, {"sedan", 4.65f, false, -1},
       {"suv", 4.55f, false, -1}, {"van", 4.95f, false, -1},
@@ -2146,11 +2150,19 @@ bool Renderer::loadImportedModels(const AssetLoader& loader) {
         if (line.empty() || line[0] == '#') continue;
         char nameBuf[160] = {0};
         char kindBuf[32] = {0};
-        if (std::sscanf(line.c_str(), "%159s %31s", nameBuf, kindBuf) != 2) continue;
-        const CityKind ck = cityKindOf(kindBuf);
-        if (ck == CK_NONE) continue;
-        defs.push_back({std::string("city/") + nameBuf, 0.0f, true,
-                        static_cast<int>(ck)});
+        float sx = 0.0f, sy = 0.0f, sz = 0.0f;
+        if (std::sscanf(line.c_str(), "%159s %31s %f %f %f", nameBuf, kindBuf, &sx, &sy, &sz) != 5)
+          continue;
+        int slot = -1;
+        if (std::strcmp(kindBuf, "tree") == 0) slot = -2;
+        else if (std::strcmp(kindBuf, "palm") == 0) slot = -3;
+        else if (std::strcmp(kindBuf, "prop") == 0) slot = -4;
+        else {
+          const CityKind ck = cityKindOf(kindBuf);
+          if (ck == CK_NONE) continue;
+          slot = static_cast<int>(ck);
+        }
+        defs.push_back({std::string("city/") + nameBuf, 0.0f, slot >= 0, slot, true, sx, sy, sz});
       }
     }
   }
@@ -2224,6 +2236,24 @@ bool Renderer::loadImportedModels(const AssetLoader& loader) {
 
   for (const Def& def : defs) {
     const std::string base = std::string("models/") + def.name;
+    if (def.streamed) {
+      // Buildings, trees and props: remember the size only, so planning needs
+      // no GPU memory. The buffers arrive when the camera comes near them.
+      ImportedModel m;
+      m.name = def.name;
+      m.isBuilding = def.cityKind >= 0;
+      m.kind = def.cityKind;
+      m.meshHeight = std::max(def.sy, 0.2f);
+      m.meshSpanX = std::max(def.sx, 0.2f);
+      m.meshSpanZ = std::max(def.sz, 0.2f);
+      m.meshLength = std::max({def.sx, def.sy, def.sz});
+      if (m.meshLength < 0.2f) m.meshLength = 1.0f;
+      m.meshMinY = 0.0f;
+      m.resident = false;
+      imported_.push_back(m);
+      if (!m.isBuilding) furnitureModels_.push_back(static_cast<int>(imported_.size()) - 1);
+      continue;
+    }
     std::vector<uint8_t> bytes;
     if (!loader((base + ".ppmesh").c_str(), bytes)) continue;
     if (bytes.size() < 16 || std::memcmp(bytes.data(), "PPME0001", 8) != 0) continue;
@@ -2408,9 +2438,134 @@ bool Renderer::loadImportedModels(const AssetLoader& loader) {
     if (!m.isBuilding) carModels_.push_back(static_cast<int>(imported_.size()) - 1);
   }
   if (!imported_.empty()) {
-    std::printf("imported cars: %zu meshes\n", imported_.size());
+    std::printf("imported cars: %zu meshes, %zu streamed buildings, %zu trees and props\n",
+                imported_.size(), imported_.size() - carModels_.size() - furnitureModels_.size(),
+                furnitureModels_.size());
   }
   return !imported_.empty();
+}
+
+// ---------------------------------------------------------- streaming -----
+// Upload one cooked building, tree or prop. The mesh is already centred on
+// its footprint by the build step, so no vertex analysis is needed here.
+bool Renderer::ensureModel(int index) {
+  if (index < 0 || index >= static_cast<int>(imported_.size())) return false;
+  ImportedModel& m = imported_[index];
+  if (m.resident) {
+    m.lastUse = static_cast<int>(frame_);
+    return true;
+  }
+  if (!loader_) return false;
+  const std::string base = std::string("models/") + m.name;
+  std::vector<uint8_t> bytes;
+  if (!loader_((base + ".ppmesh").c_str(), bytes)) return false;
+  if (bytes.size() < 16 || std::memcmp(bytes.data(), "PPME0001", 8) != 0) return false;
+  uint32_t verts = 0, idxs = 0;
+  std::memcpy(&verts, bytes.data() + 8, 4);
+  std::memcpy(&idxs, bytes.data() + 12, 4);
+  const size_t need = 16 + static_cast<size_t>(verts) * 32 + static_cast<size_t>(idxs) * 4;
+  if (verts == 0 || idxs == 0 || bytes.size() < need) return false;
+  const uint32_t* vi = reinterpret_cast<const uint32_t*>(
+      bytes.data() + 16 + static_cast<size_t>(verts) * 32);
+  for (uint32_t i = 0; i < idxs; i++) {
+    if (vi[i] >= verts) return false;
+  }
+
+  glGenBuffers(1, &m.vbo);
+  glBindBuffer(GL_ARRAY_BUFFER, m.vbo);
+  glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(verts) * 32, bytes.data() + 16,
+               GL_STATIC_DRAW);
+  m.indexCount = static_cast<int>(idxs);
+  glGenBuffers(1, &m.ibo);
+  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m.ibo);
+  glBufferData(GL_ELEMENT_ARRAY_BUFFER,
+               static_cast<GLsizeiptr>(idxs * sizeof(uint32_t)), vi, GL_STATIC_DRAW);
+
+  auto loadTex = [&](const std::string& path, unsigned int* out) {
+    std::vector<uint8_t> b;
+    if (!loader_(path.c_str(), b)) return false;
+    return loadTexture(b, out);
+  };
+  if (!loadTex(base + "_alb.pptex", &m.alb) || !loadTex(base + "_orm.pptex", &m.orm) ||
+      !loadTex(base + "_nrm.pptex", &m.nrm)) {
+    releaseModel(index);
+    return false;
+  }
+  m.resident = true;
+  m.lastUse = static_cast<int>(frame_);
+  return true;
+}
+
+void Renderer::releaseModel(int index) {
+  if (index < 0 || index >= static_cast<int>(imported_.size())) return;
+  ImportedModel& m = imported_[index];
+  if (m.vbo) glDeleteBuffers(1, &m.vbo);
+  if (m.ibo) glDeleteBuffers(1, &m.ibo);
+  if (m.alb) glDeleteTextures(1, &m.alb);
+  if (m.orm) glDeleteTextures(1, &m.orm);
+  if (m.nrm) glDeleteTextures(1, &m.nrm);
+  m.vbo = m.ibo = m.alb = m.orm = m.nrm = 0;
+  m.indexCount = 0;
+  m.resident = false;
+}
+
+// Keeps the GPU filled with the models the camera can see right now (at most
+// 80 of them) and frees the rest. 600 CC0 models never sit in memory at once.
+void Renderer::updateModelResidency() {
+  if (imported_.empty() || furnitureModels_.empty()) return;
+  wanted_.assign(imported_.size(), 0);
+  for (const ImportedInst& in : importedInst_) {
+    if (in.model >= 0 && in.model < static_cast<int>(wanted_.size())) wanted_[in.model] = 1;
+  }
+  for (const CityDraw& d : cityDraws_) {
+    if (d.model >= 0 && d.model < static_cast<int>(wanted_.size())) wanted_[d.model] = 1;
+  }
+
+  const size_t kMaxResident = 80;
+  int loaded = 0;
+  for (const ImportedInst& in : importedInst_) {
+    if (loaded >= 4) break;
+    const int idx = in.model;
+    if (idx < 0 || idx >= static_cast<int>(imported_.size())) continue;
+    if (!wanted_[idx] || imported_[idx].resident) continue;
+    if (resident_.size() >= kMaxResident) break;
+    if (ensureModel(idx)) {
+      resident_.push_back(idx);
+      loaded++;
+    }
+    wanted_[idx] = 2;   // tried this frame
+  }
+  for (const CityDraw& d : cityDraws_) {
+    if (loaded >= 8) break;
+    const int idx = d.model;
+    if (idx < 0 || idx >= static_cast<int>(imported_.size())) continue;
+    if (wanted_[idx] != 1 || imported_[idx].resident) continue;
+    if (resident_.size() >= kMaxResident) break;
+    if (ensureModel(idx)) {
+      resident_.push_back(idx);
+      loaded++;
+    }
+    wanted_[idx] = 2;
+  }
+
+  // Drop the models no draw asked for in the last four seconds.
+  const int now = static_cast<int>(frame_);
+  size_t keep = 0;
+  for (size_t i = 0; i < resident_.size(); i++) {
+    const int idx = resident_[i];
+    if (idx < 0 || idx >= static_cast<int>(imported_.size())) continue;
+    if (wanted_[idx]) {
+      imported_[idx].lastUse = now;
+      resident_[keep++] = idx;
+      continue;
+    }
+    if (resident_.size() > 48 && now - imported_[idx].lastUse > 240) {
+      releaseModel(idx);
+      continue;
+    }
+    resident_[keep++] = idx;
+  }
+  resident_.resize(keep);
 }
 
 void Renderer::buildImportedInstances(const Game& game) {
@@ -2499,8 +2654,34 @@ void Renderer::buildImportedInstances(const Game& game) {
     }
   }
 
+  // Street trees, palms, props and boats around the camera.
+  if (!propCells_.empty()) {
+    const float cell = 120.0f;
+    const int cx = static_cast<int>(std::floor(game.camX / cell));
+    const int cz = static_cast<int>(std::floor(game.camZ / cell));
+    const float reach2 = 150.0f * 150.0f;
+    int n = 0;
+    for (int dz = -1; dz <= 1 && n < 110; dz++) {
+      for (int dx = -1; dx <= 1 && n < 110; dx++) {
+        const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(cx + dx)) << 32) |
+                             static_cast<uint32_t>(cz + dz);
+        auto it = propCells_.find(key);
+        if (it == propCells_.end()) continue;
+        for (int idx : it->second) {
+          if (n >= 110) break;
+          const ImportedInst& p = propInst_[idx];
+          const float ox = p.x - game.camX, oz = p.z - game.camZ;
+          if (ox * ox + oz * oz > reach2) continue;
+          importedInst_.push_back(p);
+          n++;
+        }
+      }
+    }
+  }
+
   // CC0 GLB buildings are drawn by the instanced pass (see drawCity).
   buildCityDraws(game);
+  updateModelResidency();
 }
 
 void Renderer::planCityModels(const MapData& map) {
@@ -2651,6 +2832,124 @@ void Renderer::planParkedVehicles(const MapData& map) {
               parkedInst_.size(), bikes.size(), cars.size());
 }
 
+// Trees, palms, street props and boats. They use the same instanced model
+// path as the cars, so a downloaded GLB needs no extra shader.
+void Renderer::planStreetFurniture(const MapData& map) {
+  propInst_.clear();
+  propCells_.clear();
+  if (furnitureModels_.empty() || map.roads.empty()) return;
+
+  std::vector<int> trees, palms, props;
+  for (int idx : furnitureModels_) {
+    if (idx < 0 || idx >= static_cast<int>(imported_.size())) continue;
+    const int k = imported_[idx].kind;
+    if (k == -2) trees.push_back(idx);
+    else if (k == -3) palms.push_back(idx);
+    else if (k == -4) props.push_back(idx);
+  }
+  if (trees.empty() && palms.empty() && props.empty()) return;
+
+  uint32_t seed = 0x2F6E2B1u;
+  auto rnd = [&seed]() {
+    seed ^= seed << 13;
+    seed ^= seed >> 17;
+    seed ^= seed << 5;
+    return static_cast<float>(seed & 0xFFFFFFu) / 16777216.0f;
+  };
+  const float kCell = 120.0f;
+  const size_t kMax = 40000;
+  auto push = [&](const ImportedInst& in) {
+    const int idx = static_cast<int>(propInst_.size());
+    propInst_.push_back(in);
+    const uint64_t key =
+        (static_cast<uint64_t>(static_cast<uint32_t>(
+             static_cast<int>(std::floor(in.x / kCell)))) << 32) |
+        static_cast<uint32_t>(static_cast<int>(std::floor(in.z / kCell)));
+    propCells_[key].push_back(idx);
+  };
+
+  for (const Road& rd : map.roads) {
+    if (propInst_.size() >= kMax) break;
+    if (rd.cls > ROAD_FOOT) continue;
+    const float half = map.roadWidth(rd.cls) * 0.5f;
+    const float step = 21.0f;
+    float carry = 0.0f;
+    for (uint32_t k = 0; k + 1 < rd.ptCount && propInst_.size() < kMax; k++) {
+      const RoadPt& a = map.roadPts[rd.firstPt + k];
+      const RoadPt& b = map.roadPts[rd.firstPt + k + 1];
+      const float ex = b.x - a.x, ez = b.z - a.z;
+      const float len = std::hypot(ex, ez);
+      if (len < 4.0f) continue;
+      const float ux = ex / len, uz = ez / len;
+      float s = carry;
+      for (; s < len && propInst_.size() < kMax; s += step) {
+        const float r = rnd();
+        int pool = -1;
+        if (r < 0.30f) pool = trees.empty() ? -1 : 0;
+        else if (r < 0.40f) pool = palms.empty() ? -1 : 1;
+        else if (r < 0.52f) pool = props.empty() ? -1 : 2;
+        if (pool < 0) continue;
+        const std::vector<int>& src = pool == 0 ? trees : (pool == 1 ? palms : props);
+        const int pick = src[(seed >> 9) % src.size()];
+        const ImportedModel& mm = imported_[pick];
+        const float side = rnd() < 0.5f ? 1.0f : -1.0f;
+        const float off = half + (pool == 2 ? 2.0f : 3.2f);
+        ImportedInst in;
+        in.model = pick;
+        in.x = a.x + ux * s - uz * off * side;
+        in.z = a.z + uz * s + ux * off * side;
+        // Palms and trees keep a real street height; small props stay near 1 m.
+        const float target = pool == 1 ? (8.0f + rnd() * 4.0f)
+                             : pool == 0 ? (5.0f + rnd() * 3.5f)
+                                         : (0.9f + rnd() * 0.7f);
+        in.scale = target / std::max(mm.meshHeight, 0.2f);
+        in.heading = pool == 2 ? std::atan2(ux, uz) : rnd() * 6.2831f;
+        in.y = 0.0f;
+        in.shadow = true;
+        push(in);
+      }
+      carry = s - len;
+      if (carry < 0.0f) carry = 0.0f;
+    }
+  }
+
+  // Boats on the river and the lake: hulls inside the large water polygons.
+  if (!props.empty()) {
+    for (const WaterPoly& w : map.waters) {
+      if (w.ptCount < 4 || propInst_.size() >= kMax) continue;
+      float xlo = 1e9f, xhi = -1e9f, zlo = 1e9f, zhi = -1e9f;
+      for (uint32_t k = 0; k < w.ptCount; k++) {
+        const RoadPt& p = map.waterPts[w.firstPt + k];
+        xlo = std::min(xlo, p.x);
+        xhi = std::max(xhi, p.x);
+        zlo = std::min(zlo, p.z);
+        zhi = std::max(zhi, p.z);
+      }
+      if (xhi - xlo < 60.0f || zhi - zlo < 60.0f) continue;
+      int placed = 0;
+      for (int t = 0; t < 24 && placed < 3; t++) {
+        const float x = xlo + rnd() * (xhi - xlo);
+        const float z = zlo + rnd() * (zhi - zlo);
+        if (!pointInPolygon(map.waterPts, w.firstPt, w.ptCount, x, z)) continue;
+        const int pick = props[(seed >> 9) % props.size()];
+        const ImportedModel& mm = imported_[pick];
+        ImportedInst in;
+        in.model = pick;
+        in.x = x;
+        in.z = z;
+        in.y = 0.12f;
+        in.scale = 5.0f / std::max(mm.meshSpanX, mm.meshSpanZ);
+        in.heading = rnd() * 6.2831f;
+        in.shadow = false;
+        push(in);
+        placed++;
+      }
+    }
+  }
+  std::printf("street furniture: %zu spots (%zu tree, %zu palm, %zu prop models)\n",
+              propInst_.size(), trees.size(), palms.size(), props.size());
+}
+
 void Renderer::drawImported(const M4& vp, const V3& eye, const V3& sunN,
                             const V3& fogColor, float day, float night, float sunI) {
   if (importedInst_.empty() || imported_.empty() || !carProg_) return;
@@ -2670,6 +2969,7 @@ void Renderer::drawImported(const M4& vp, const V3& eye, const V3& sunN,
 
   for (const ImportedInst& in : importedInst_) {
     const ImportedModel& m = imported_[in.model];
+    if (!m.resident) continue;   // still streaming in
     const M4 model = matMul(matMul(matTranslate(v3(in.x, in.y, in.z)),
                                     matRotY(in.heading)),
                             matScale(v3(in.scale, in.scale, in.scale)));
@@ -2722,6 +3022,7 @@ void Renderer::drawImportedShadow(const M4& lightVp) {
   glUseProgram(shadowProg_);
   for (const ImportedInst& in : importedInst_) {
     const ImportedModel& m = imported_[in.model];
+    if (!m.resident) continue;
     if (m.isBuilding && !in.shadow) continue;
     const M4 model = matMul(matMul(matTranslate(v3(in.x, in.y, in.z)),
                                     matRotY(in.heading)),
@@ -2816,6 +3117,7 @@ void Renderer::drawCity(const M4& vp, const V3& eye, const V3& sunN, const V3& f
 
   for (const CityDraw& d : cityDraws_) {
     const ImportedModel& m = imported_[d.model];
+    if (!m.resident) continue;   // still streaming in
     if (!depthOnly) {
       glActiveTexture(GL_TEXTURE0);
       glBindTexture(GL_TEXTURE_2D, m.alb);
