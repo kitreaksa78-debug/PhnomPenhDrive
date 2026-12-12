@@ -40,9 +40,10 @@ jobs:
         with:
           path: |
             assets_src/cc0
+            assets_src/polyhaven
             ~/.cache/ppdrive
-          key: cc0-glb-v2-${{ hashFiles('tools/fetch_cc0_glb.py', 'tools/build_glb_pack.py') }}
-          restore-keys: cc0-glb-v2-
+          key: cc0-glb-v3-${{ hashFiles('tools/fetch_cc0_glb.py', 'tools/fetch_polyhaven.py', 'tools/build_glb_pack.py') }}
+          restore-keys: cc0-glb-v3-
 
       - name: Download CC0 GLB buildings, cars and motorbikes
         run: |
@@ -55,6 +56,13 @@ jobs:
           test -s assets_src/cc0/manifest.json
           test "$(find assets_src/cc0 -maxdepth 1 -name '*.glb' | wc -l)" -ge 100
           du -sh assets_src/cc0
+
+      - name: Download Poly Haven street models
+        run: |
+          time python3 tools/fetch_polyhaven.py
+          test -s assets_src/polyhaven/manifest.json
+          test "$(find assets_src/polyhaven -maxdepth 1 -name '*.glb' | wc -l)" -ge 10
+          du -sh assets_src/polyhaven
 
       - name: Cook GLBs into engine meshes
         run: |

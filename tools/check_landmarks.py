@@ -23,19 +23,30 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 # name, lat, lon, what the player should find there
+# The same 22 places as app/src/main/cpp/landmarks.h (driving order).
 LANDMARKS = [
-    ("Royal Palace", 11.5637, 104.9316, "palace walls and the Silver Pagoda"),
-    ("Wat Phnom", 11.5762, 104.9231, "hill top temple north of the centre"),
-    ("Central Market", 11.5703, 104.9212, "large market hall (Phsar Thmei)"),
-    ("Independence Monument", 11.5564, 104.9282, "roundabout at Norodom / Sihanouk"),
-    ("Olympic Stadium", 11.5587, 104.9135, "stadium west of Monivong"),
-    ("Tuol Sleng (S-21)", 11.5499, 104.9175, "museum south of the centre"),
-    ("Russian Market", 11.5390, 104.9154, "market in Toul Tom Poung"),
-    ("NagaWorld", 11.5566, 104.9396, "hotel towers near the river"),
-    ("Koh Pich", 11.5496, 104.9417, "island district in the Mekong"),
-    ("AEON Mall Sen Sok", 11.5900, 104.8930, "mall in the north west"),
-    ("Phnom Penh Airport", 11.5466, 104.8440, "runway and terminal, west"),
-    ("Sisowath Quay", 11.5660, 104.9324, "river front road"),
+    ("Wat Phnom", 11.57633, 104.92306, "hill top temple north of the centre"),
+    ("Royal Palace", 11.56370, 104.93100, "palace walls and the Silver Pagoda"),
+    ("Silver Pagoda", 11.56290, 104.93170, "pagoda inside the palace grounds"),
+    ("National Museum", 11.56550, 104.92928, "terracotta museum by the palace"),
+    ("Wat Ounalom", 11.56806, 104.92972, "main pagoda on Sisowath Quay"),
+    ("Night Market", 11.57405, 104.92719, "riverside night market"),
+    ("Central Market", 11.56960, 104.92190, "large market hall (Phsar Thmei)"),
+    ("Vattanac Capital", 11.57360, 104.91890, "tallest tower in the centre"),
+    ("Exchange Square", 11.57380, 104.91780, "mall and office tower, Street 106"),
+    ("Railway Station", 11.57230, 104.91890, "station north of the centre"),
+    ("Independence Monument", 11.55647, 104.92822, "roundabout at Norodom / Sihanouk"),
+    ("Wat Botum", 11.55944, 104.93167, "pagoda park south of the palace"),
+    ("Olympic Stadium", 11.55870, 104.91350, "stadium west of Monivong"),
+    ("Tuol Sleng (S-21)", 11.54934, 104.91766, "museum south of the centre"),
+    ("Russian Market", 11.54081, 104.91437, "market in Toul Tom Poung"),
+    ("NagaWorld", 11.55330, 104.94170, "hotel towers near the river"),
+    ("Koh Pich", 11.54650, 104.94035, "island district in the Mekong"),
+    ("AEON Mall Phnom Penh", 11.54800, 104.93340, "mall on Sothearos, Tonle Bassac"),
+    ("AEON Mall Sen Sok", 11.59888, 104.88458, "mall in the north west"),
+    ("AEON Mall Mean Chey", 11.48409, 104.91818, "mall on Hun Sen Blvd, south"),
+    ("Chip Mong 271 Mega Mall", 11.52591, 104.92335, "mall on Norodom, south"),
+    ("Phnom Penh Airport", 11.54650, 104.84410, "runway and terminal, west"),
 ]
 
 

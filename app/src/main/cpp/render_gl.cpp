@@ -1,5 +1,8 @@
 #include "render_gl.h"
 
+#include "hud_layout.h"
+#include "landmarks.h"
+
 #include <GLES3/gl3.h>
 
 #include <algorithm>
@@ -166,13 +169,25 @@ float noise(vec2 p) {
 void main() {
   vec2 p = vWorld.xz;
   float n = noise(p * 0.35) * 0.5 + noise(p * 1.7) * 0.3 + noise(p * 9.0) * 0.2;
-  vec3 dirt = vec3(0.20, 0.18, 0.15);
-  vec3 paving = vec3(0.30, 0.29, 0.27);
-  vec3 col = mix(dirt, paving, smoothstep(0.30, 0.70, n));
-  // faint paving joints every 3 m
+  // Grass, dry dirt and old paving patches, so the ground is not one flat
+  // colour. The fine layer adds blades and gravel at walking distance.
+  float fine = noise(p * 24.0) * 0.6 + noise(p * 61.0) * 0.4;
+  vec3 grass = mix(vec3(0.13, 0.22, 0.075), vec3(0.24, 0.32, 0.11), fine);
+  vec3 dirt = mix(vec3(0.24, 0.19, 0.13), vec3(0.34, 0.28, 0.19), fine);
+  vec3 paving = mix(vec3(0.27, 0.27, 0.26), vec3(0.36, 0.35, 0.33), fine);
+  vec3 col = mix(grass, dirt, smoothstep(0.34, 0.62, n));
+  col = mix(col, paving, smoothstep(0.66, 0.82, n));
+  // Paving joints only where the paving patch is.
   vec2 g = abs(fract(p / 3.0) - 0.5);
-  col *= 0.93 + 0.07 * step(0.45, max(g.x, g.y));
-  col *= 0.88 + 0.22 * n;
+  float joint = smoothstep(0.44, 0.50, max(g.x, g.y));
+  col *= 1.0 - 0.10 * joint * smoothstep(0.66, 0.82, n);
+  // Grass blades: short dark strokes, strongest on the grass patches.
+  float blades = smoothstep(0.62, 0.95, noise(p * 52.0)) * 0.16 *
+                 (1.0 - smoothstep(0.40, 0.60, n));
+  col *= 1.0 - blades;
+  col *= 0.90 + 0.20 * n;
+  // Kerb-like light edge where grass meets paving.
+  col += vec3(0.05, 0.05, 0.045) * smoothstep(0.60, 0.66, n) * smoothstep(0.70, 0.66, n);
   // ស្រមោលអគារលើដី (5 taps, rotated)
   {
     float ndl = clamp(uSunDir.y, 0.0, 1.0);
@@ -253,7 +268,12 @@ const char* kHudFS = R"GLSL(#version 300 es
 precision mediump float;
 in vec4 vCol;
 out vec4 o;
-void main() { o = vCol; })GLSL";
+// x, y, radius in pixels and an on/off flag: the round minimap is cut with it.
+uniform vec4 uClip;
+void main() {
+  if (uClip.w > 0.5 && distance(gl_FragCoord.xy, uClip.xy) > uClip.z) discard;
+  o = vCol;
+})GLSL";
 
 // Depth-only pass for the sun shadow map.
 const char* kShadowVS = R"GLSL(#version 300 es
@@ -901,6 +921,9 @@ CityKind cityKindForBuilding(uint8_t bkind, float height) {
   }
 }
 
+// The landmark table lives in landmarks.h, so main.cpp can drive the PLACE
+// button with the same coordinates the renderer draws.
+
 float blockTint(uint32_t id) {
   // Stable per-building brightness variation.
   uint32_t h = id * 2654435761u;
@@ -983,6 +1006,7 @@ bool Renderer::init(const AssetLoader& loader) {
   uWaterFog_ = glGetUniformLocation(waterProg_, "uFog");
   uWaterFogColor_ = glGetUniformLocation(waterProg_, "uFogColor");
   uHudMvp_ = glGetUniformLocation(hudProg_, "uMVP");
+  uHudClip_ = glGetUniformLocation(hudProg_, "uClip");
   uSkySun_ = glGetUniformLocation(skyProg_, "uSunDir");
   uSkyAspect_ = glGetUniformLocation(skyProg_, "uAspect");
   uSkyNight_ = glGetUniformLocation(skyProg_, "uNight");
@@ -1202,6 +1226,7 @@ bool Renderer::buildStaticGeometry(const Game& game) {
   // Decide which buildings draw a downloaded CC0 mesh before the chunks are
   // baked, because those buildings leave the procedural path.
   planCityModels(game.map);
+  planLandmarks(game.map);
   planParkedVehicles(game.map);
   planStreetFurniture(game.map);
   const MapData& map = game.map;
@@ -1225,6 +1250,34 @@ bool Renderer::buildStaticGeometry(const Game& game) {
                 b.x - nx, y, b.z - nz, -1, -1, tint.x, tint.y, tint.z);
       roads.tri(a.x + nx, y, a.z + nz, -1, -1, b.x - nx, y, b.z - nz, -1, -1,
                 b.x + nx, y, b.z + nz, -1, -1, tint.x, tint.y, tint.z);
+
+      // Pavement on both sides. Without it every house stood on bare ground.
+      {
+        const float ux = -dz, uz = dx;
+        const float walk = 2.1f;
+        const float py2 = 0.085f;
+        const V3 pv = {0.48f, 0.47f, 0.44f};
+        for (int s = -1; s <= 1; s += 2) {
+          const float x0 = a.x + ux * half * s, z0 = a.z + uz * half * s;
+          const float x1 = b.x + ux * half * s, z1 = b.z + uz * half * s;
+          const float q0 = a.x + ux * (half + walk) * s;
+          const float r0 = a.z + uz * (half + walk) * s;
+          const float q1 = b.x + ux * (half + walk) * s;
+          const float r1 = b.z + uz * (half + walk) * s;
+          roads.tri(x0, py2, z0, -1, -1, q0, py2, r0, -1, -1, q1, py2, r1, -1, -1, pv.x,
+                    pv.y, pv.z);
+          roads.tri(x0, py2, z0, -1, -1, q1, py2, r1, -1, -1, x1, py2, z1, -1, -1, pv.x,
+                    pv.y, pv.z);
+          // Kerb: a darker lip right at the road edge.
+          roads.tri(x0, py2 + 0.004f, z0, -1, -1, x1, py2 + 0.004f, z1, -1, -1,
+                    x1 + ux * 0.28f * s, py2 + 0.004f, z1 + uz * 0.28f * s, -1, -1, 0.44f,
+                    0.44f, 0.42f);
+          roads.tri(x0, py2 + 0.004f, z0, -1, -1,
+                    x1 + ux * 0.28f * s, py2 + 0.004f, z1 + uz * 0.28f * s, -1, -1,
+                    x0 + ux * 0.28f * s, py2 + 0.004f, z0 + uz * 0.28f * s, -1, -1, 0.44f,
+                    0.44f, 0.42f);
+        }
+      }
 
       // centre dashes on the wider roads
       if (rd.cls <= ROAD_TERTIARY) {
@@ -1486,6 +1539,20 @@ bool Renderer::buildChunk(const MapData& map, int cx, int cz, Chunk* out) {
           face(sx0, sz0, sx1, sz1, winHi, y1, nx, nz, 0.22f, kTrim, light * 0.84f);
           ledge(sx0, sz0, sx1, sz1, y1, nx, nz, 0.22f, kTrim, lightTop);
           ledge(sx0, sz0, sx1, sz1, winHi, nx, nz, 0.22f, kTrim, lightDown);
+          // Street-face details that every Phnom Penh apartment block has:
+          // a balcony slab with a low rail, or a wall air-con condenser.
+          if (!glassTower && !isTemple && fh > 2.6f) {
+            const float by = y0 + fh * 0.26f;
+            if (((hh >> (3 + (f & 7))) & 3u) == 0u) {
+              ledge(sx0, sz0, sx1, sz1, by, nx, nz, 1.05f, kConcrete, lightTop);
+              face(sx0, sz0, sx1, sz1, by, by + 0.42f, nx, nz, 1.03f, kTrim,
+                   light * 0.92f);
+            } else if (((hh >> (7 + (f & 7))) & 3u) == 0u) {
+              face(sx0, sz0, sx1, sz1, winLo, winLo + 0.62f, nx, nz, 0.42f, kMetal,
+                   light * 0.95f);
+              ledge(sx0, sz0, sx1, sz1, winLo + 0.62f, nx, nz, 0.42f, kMetal, lightTop);
+            }
+          }
         }
       }
 
@@ -1723,7 +1790,8 @@ M4 planeMatrix(const Plane& p) {
 
 // Builds the GPU copy of every procedural model once, at start-up.
 bool Renderer::buildActorMeshes() {
-  meshes_.assign(kVehicleVariants + kPedVariants + kPlaneVariants, ActorMesh{});
+  meshes_.assign(kVehicleVariants + kPedVariants + kPlaneVariants + kPlayerVariants,
+                 ActorMesh{});
   MeshData md;
   int totalVerts = 0;
   auto upload = [&](int index) {
@@ -1746,6 +1814,11 @@ bool Renderer::buildActorMeshes() {
   for (int i = 0; i < kPlaneVariants; i++) {
     buildPlaneMesh(i, &md);
     upload(kVehicleVariants + kPedVariants + i);
+  }
+  playerMesh_ = kVehicleVariants + kPedVariants + kPlaneVariants;
+  for (int i = 0; i < kPlayerVariants; i++) {
+    buildPlayerMesh(i, &md);
+    upload(playerMesh_ + i);
   }
   groupStart_.assign(meshes_.size() + 1, 0);
   groupCount_.assign(meshes_.size(), 0);
@@ -1831,12 +1904,20 @@ void Renderer::buildActorInstances(const Game& game) {
          pedPalette(p.variant), p.phase);
   }
 
-  // The player on foot: a pedestrian mesh that walks, runs and jumps.
-  if (game.onFoot) {
-    const int v = game.playerVariant % kPedVariants;
+  // The player on foot: his own body mesh, not a pedestrian clone.
+  if (game.onFoot && playerMesh_ > 0) {
+    // Style 0: dark tee, blue jeans, black hair. Style 1: white tee.
+    Palette pal;
+    const bool white = game.playerVariant == 1;
+    pal.paint[0] = white ? 0.88f : 0.11f;
+    pal.paint[1] = white ? 0.89f : 0.13f;
+    pal.paint[2] = white ? 0.90f : 0.20f;
+    pal.skin[0] = 0.64f; pal.skin[1] = 0.47f; pal.skin[2] = 0.35f;
+    pal.trim[0] = 0.19f; pal.trim[1] = 0.25f; pal.trim[2] = 0.42f;   // jeans
+    pal.hair[0] = 0.035f; pal.hair[1] = 0.032f; pal.hair[2] = 0.030f;
     const float y = game.swimming ? -0.45f : game.jumpY;
-    push(kVehicleVariants + v, actorMatrix(game.px, y, game.pz, game.heading),
-         pedPalette(v), game.walkPhase);
+    push(playerMesh_ + (white ? 1 : 0),
+         actorMatrix(game.px, y, game.pz, game.heading), pal, game.walkPhase);
   }
 
   // Airliners circling the city.
@@ -2105,7 +2186,9 @@ void Renderer::buildTreeVertices(const Game& game) {
       dst.push_back(shade);
       dst.push_back(shade * 0.96f);
     };
-    const float shade = 0.88f;
+    // Slight tint per tree, so a row of trees is not one flat colour.
+    const float shade =
+        0.78f + std::fabs(std::sin(t.x * 0.37f + t.z * 0.61f)) * 0.20f;
     v(x0, 0.0f, z0, 0.0f, 0.0f, shade);
     v(x1, 0.0f, z1, 1.0f, 0.0f, shade);
     v(x1, t.h, z1, 1.0f, 1.0f, shade);
@@ -2126,6 +2209,7 @@ bool Renderer::loadImportedModels(const AssetLoader& loader) {
     int cityKind;   // CityKind slot for buildings, -1 cars, -2 tree, -3 palm, -4 prop
     bool streamed = false;   // loads only when the camera comes close
     float sx = 0.0f, sy = 0.0f, sz = 0.0f;   // cooked mesh size in metres
+    float targetH = 0.0f;    // real height in metres, 0 = pick one by kind
   };
   loader_ = loader;   // keep the asset reader for models streamed later
   std::vector<Def> defs = {
@@ -2150,9 +2234,11 @@ bool Renderer::loadImportedModels(const AssetLoader& loader) {
         if (line.empty() || line[0] == '#') continue;
         char nameBuf[160] = {0};
         char kindBuf[32] = {0};
-        float sx = 0.0f, sy = 0.0f, sz = 0.0f;
-        if (std::sscanf(line.c_str(), "%159s %31s %f %f %f", nameBuf, kindBuf, &sx, &sy, &sz) != 5)
-          continue;
+        float sx = 0.0f, sy = 0.0f, sz = 0.0f, th = 0.0f;
+        const int got = std::sscanf(line.c_str(), "%159s %31s %f %f %f %f", nameBuf, kindBuf,
+                                    &sx, &sy, &sz, &th);
+        if (got < 5) continue;
+        if (got < 6) th = 0.0f;
         int slot = -1;
         if (std::strcmp(kindBuf, "tree") == 0) slot = -2;
         else if (std::strcmp(kindBuf, "palm") == 0) slot = -3;
@@ -2162,7 +2248,7 @@ bool Renderer::loadImportedModels(const AssetLoader& loader) {
           if (ck == CK_NONE) continue;
           slot = static_cast<int>(ck);
         }
-        defs.push_back({std::string("city/") + nameBuf, 0.0f, slot >= 0, slot, true, sx, sy, sz});
+        defs.push_back({std::string("city/") + nameBuf, 0.0f, slot >= 0, slot, true, sx, sy, sz, th});
       }
     }
   }
@@ -2249,6 +2335,7 @@ bool Renderer::loadImportedModels(const AssetLoader& loader) {
       m.meshLength = std::max({def.sx, def.sy, def.sz});
       if (m.meshLength < 0.2f) m.meshLength = 1.0f;
       m.meshMinY = 0.0f;
+      m.targetH = def.targetH;
       m.resident = false;
       imported_.push_back(m);
       if (!m.isBuilding) furnitureModels_.push_back(static_cast<int>(imported_.size()) - 1);
@@ -2523,8 +2610,41 @@ void Renderer::updateModelResidency() {
 
   const size_t kMaxResident = 80;
   int loaded = 0;
+  // Real places load before anything else: the 80-model budget must never
+  // leave a wat, a palace or a mall as an empty plot because street props
+  // and parked cars took the last slots. If the budget is full, one ordinary
+  // city mesh gives its slot back.
+  std::vector<uint8_t> placeModel(imported_.size(), 0);
+  for (const ImportedInst& in : landmarkInst_) {
+    if (in.model >= 0 && in.model < static_cast<int>(placeModel.size()))
+      placeModel[in.model] = 1;
+  }
+  for (const ImportedInst& in : landmarkInst_) {
+    if (loaded >= 6) break;
+    const int idx = in.model;
+    if (idx < 0 || idx >= static_cast<int>(imported_.size())) continue;
+    if (!wanted_[idx] || imported_[idx].resident) continue;
+    if (resident_.size() >= kMaxResident) {
+      bool freed = false;
+      for (size_t r = 0; r < resident_.size(); r++) {
+        const int mi = resident_[r];
+        if (mi < 0 || mi >= static_cast<int>(placeModel.size())) continue;
+        if (placeModel[mi]) continue;
+        releaseModel(mi);
+        resident_.erase(resident_.begin() + static_cast<long>(r));
+        freed = true;
+        break;
+      }
+      if (!freed) break;
+    }
+    if (ensureModel(idx)) {
+      resident_.push_back(idx);
+      loaded++;
+    }
+    wanted_[idx] = 2;
+  }
   for (const ImportedInst& in : importedInst_) {
-    if (loaded >= 4) break;
+    if (loaded >= 6) break;
     const int idx = in.model;
     if (idx < 0 || idx >= static_cast<int>(imported_.size())) continue;
     if (!wanted_[idx] || imported_[idx].resident) continue;
@@ -2679,6 +2799,13 @@ void Renderer::buildImportedInstances(const Game& game) {
     }
   }
 
+  // Landmarks: real coordinates, drawn with the CC0 mesh that fits best.
+  for (const ImportedInst& lm : landmarkInst_) {
+    const float ox = lm.x - game.camX, oz = lm.z - game.camZ;
+    if (ox * ox + oz * oz > 520.0f * 520.0f) continue;
+    importedInst_.push_back(lm);
+  }
+
   // CC0 GLB buildings are drawn by the instanced pass (see drawCity).
   buildCityDraws(game);
   updateModelResidency();
@@ -2748,11 +2875,111 @@ void Renderer::planCityModels(const MapData& map) {
     plan.z = static_cast<float>(czs / b.ptCount);
     plan.heading = std::atan2(bx, bz);
     plan.scale = std::min(hScale, fScale * 1.05f);
+    // Small size and angle changes per building, so a street never shows the
+    // same mesh at the same scale twice.
+    const uint32_t vh = hh * 747796405u + 2891336453u;
+    plan.scale *= 0.92f + ((vh >> 7) & 0xFFu) / 255.0f * 0.16f;
+    plan.heading += (((vh >> 15) & 0xFFu) / 255.0f - 0.5f) * 0.10f;
     cityPlans_.push_back(plan);
     replacedBuilding_[i] = 1;
   }
   std::printf("city models: %zu of %zu buildings draw a downloaded CC0 mesh\n",
               cityPlans_.size(), map.buildings.size());
+}
+
+// Places the landmarks once, using the same local metres as the map import
+// (tools/import_map.py): +X east, +Z south, origin at Independence Monument.
+void Renderer::planLandmarks(const MapData& map) {
+  landmarkInst_.clear();
+  if (imported_.empty()) return;
+  const double mPerLon = 111320.0 * std::cos(map.lat0 * 3.14159265358979 / 180.0);
+  auto findModel = [this](const char* want, bool wantBuilding) {
+    for (size_t i = 0; i < imported_.size(); i++) {
+      const ImportedModel& m = imported_[i];
+      if (m.isBuilding != wantBuilding) continue;
+      if (m.name.find(want) != std::string::npos) return static_cast<int>(i);
+    }
+    return -1;
+  };
+  int placed = 0;
+  for (const LandmarkDef& d : kLandmarks) {
+    const int pick = findModel(d.model, true);
+    if (pick < 0) {
+      std::printf("landmark missing model: %s (%s)\n", d.label, d.model);
+      continue;
+    }
+    const float x = static_cast<float>((d.lon - map.lon0) * mPerLon);
+    const float z = static_cast<float>((map.lat0 - d.lat) * 110574.0);
+    if (x < map.minX - 80.0f || x > map.maxX + 80.0f || z < map.minZ - 80.0f ||
+        z > map.maxZ + 80.0f) {
+      std::printf("landmark outside map: %s\n", d.label);
+      continue;
+    }
+    const ImportedModel& m = imported_[pick];
+    ImportedInst in;
+    in.model = pick;
+    in.x = x;
+    in.z = z;
+    in.y = 0.0f;
+    in.heading = d.heading;
+    in.scale = d.height / std::max(m.meshHeight, 0.2f);
+    in.shadow = true;
+    landmarkInst_.push_back(in);
+    placed++;
+
+    // Site ring: the same CC0 props a real yard has (palms at a wat, flag
+    // poles at the palace, parked cars in a mall forecourt, sign boards at a
+    // market). This is the mix of GLB models and C++ placement.
+    if (d.detail && d.detailCount > 0) {
+      const int dp = findModel(d.detail, false);
+      if (dp < 0) {
+        std::printf("landmark detail missing: %s (%s)\n", d.label, d.detail);
+      } else {
+        const ImportedModel& dm = imported_[dp];
+        const bool car = std::strncmp(d.detail, "veh_", 4) == 0;
+        for (int k = 0; k < d.detailCount; k++) {
+          const float ang = d.heading +
+                            6.2831853f * static_cast<float>(k) /
+                                static_cast<float>(d.detailCount);
+          ImportedInst p;
+          p.model = dp;
+          p.x = x + std::cos(ang) * d.detailRadius;
+          p.z = z + std::sin(ang) * d.detailRadius;
+          if (car) {
+            p.scale = dm.length > 0.5f
+                          ? dm.length / std::max(dm.meshLength, 0.2f)
+                          : d.detailH / std::max(dm.meshHeight, 0.2f);
+            p.heading = ang + 1.5707963f;   // nose along the ring
+          } else {
+            p.scale = d.detailH / std::max(dm.meshHeight, 0.2f);
+            p.heading = ang;
+          }
+          p.y = -dm.meshMinY * p.scale;
+          p.shadow = true;
+          landmarkInst_.push_back(p);
+        }
+      }
+    }
+
+    // Take the procedural boxes off the landmark plot, so the real model is
+    // not hidden behind an OSM building block.
+    const float clearR = d.clear;
+    for (size_t bi = 0; bi < map.buildings.size(); bi++) {
+      const Building& b = map.buildings[bi];
+      if (b.ptCount < 3) continue;
+      double cxs = 0, czs = 0;
+      for (uint32_t k = 0; k < b.ptCount; k++) {
+        cxs += map.buildPts[b.firstPt + k].x;
+        czs += map.buildPts[b.firstPt + k].z;
+      }
+      const float bxx = static_cast<float>(cxs / b.ptCount);
+      const float bzz = static_cast<float>(czs / b.ptCount);
+      if ((bxx - x) * (bxx - x) + (bzz - z) * (bzz - z) <= clearR * clearR)
+        replacedBuilding_[bi] = 1;
+    }
+  }
+  std::printf("landmarks placed: %d of %d, %zu model instances\n", placed,
+              kLandmarkCount, landmarkInst_.size());
 }
 
 // Parked cars and motorbikes along the kerb of every drivable street. The
@@ -2839,13 +3066,21 @@ void Renderer::planStreetFurniture(const MapData& map) {
   propCells_.clear();
   if (furnitureModels_.empty() || map.roads.empty()) return;
 
-  std::vector<int> trees, palms, props;
+  std::vector<int> trees, palms, props, boats;
   for (int idx : furnitureModels_) {
     if (idx < 0 || idx >= static_cast<int>(imported_.size())) continue;
     const int k = imported_[idx].kind;
     if (k == -2) trees.push_back(idx);
     else if (k == -3) palms.push_back(idx);
-    else if (k == -4) props.push_back(idx);
+    else if (k == -4) {
+      props.push_back(idx);
+      // Only a hull belongs on the river: a street lamp must not float.
+      const std::string& n = imported_[idx].name;
+      if (n.find("boat") != std::string::npos || n.find("canoe") != std::string::npos ||
+          n.find("ferry") != std::string::npos || n.find("sampan") != std::string::npos ||
+          n.find("dinghy") != std::string::npos)
+        boats.push_back(idx);
+    }
   }
   if (trees.empty() && palms.empty() && props.empty()) return;
 
@@ -2899,9 +3134,12 @@ void Renderer::planStreetFurniture(const MapData& map) {
         in.x = a.x + ux * s - uz * off * side;
         in.z = a.z + uz * s + ux * off * side;
         // Palms and trees keep a real street height; small props stay near 1 m.
-        const float target = pool == 1 ? (8.0f + rnd() * 4.0f)
-                             : pool == 0 ? (5.0f + rnd() * 3.5f)
-                                         : (0.9f + rnd() * 0.7f);
+        // A model with a real height on the manifest (a 6 m street lamp, a
+        // 0.9 m hydrant) keeps that height instead.
+        float target = pool == 1 ? (8.0f + rnd() * 4.0f)
+                       : pool == 0 ? (5.0f + rnd() * 3.5f)
+                                   : (0.9f + rnd() * 0.7f);
+        if (mm.targetH > 0.0f) target = mm.targetH * (0.94f + rnd() * 0.12f);
         in.scale = target / std::max(mm.meshHeight, 0.2f);
         in.heading = pool == 2 ? std::atan2(ux, uz) : rnd() * 6.2831f;
         in.y = 0.0f;
@@ -2914,7 +3152,7 @@ void Renderer::planStreetFurniture(const MapData& map) {
   }
 
   // Boats on the river and the lake: hulls inside the large water polygons.
-  if (!props.empty()) {
+  if (!boats.empty()) {
     for (const WaterPoly& w : map.waters) {
       if (w.ptCount < 4 || propInst_.size() >= kMax) continue;
       float xlo = 1e9f, xhi = -1e9f, zlo = 1e9f, zhi = -1e9f;
@@ -2931,7 +3169,7 @@ void Renderer::planStreetFurniture(const MapData& map) {
         const float x = xlo + rnd() * (xhi - xlo);
         const float z = zlo + rnd() * (zhi - zlo);
         if (!pointInPolygon(map.waterPts, w.firstPt, w.ptCount, x, z)) continue;
-        const int pick = props[(seed >> 9) % props.size()];
+        const int pick = boats[(seed >> 9) % boats.size()];
         const ImportedModel& mm = imported_[pick];
         ImportedInst in;
         in.model = pick;
@@ -3501,6 +3739,61 @@ int glyphIndex(char c) {
   return -1;
 }
 
+// 5x7 font for the title logo. Five columns per glyph, bit 0 = left column.
+static const unsigned char kFont5x7[][7] = {
+  {14,17,17,31,17,17,17},   // A
+  {30,17,17,30,17,17,30},   // B
+  {14,17,16,16,16,17,14},   // C
+  {30,17,17,17,17,17,30},   // D
+  {31,16,16,30,16,16,31},   // E
+  {31,16,16,30,16,16,16},   // F
+  {14,17,16,23,17,17,15},   // G
+  {17,17,17,31,17,17,17},   // H
+  {14,4,4,4,4,4,14},        // I
+  {7,2,2,2,2,18,12},        // J
+  {17,18,20,24,20,18,17},   // K
+  {16,16,16,16,16,16,31},   // L
+  {17,27,21,21,17,17,17},   // M
+  {17,25,21,19,17,17,17},   // N
+  {14,17,17,17,17,17,14},   // O
+  {30,17,17,30,16,16,16},   // P
+  {14,17,17,17,21,18,13},   // Q
+  {30,17,17,30,20,18,17},   // R
+  {15,16,16,14,1,1,30},     // S
+  {31,4,4,4,4,4,4},         // T
+  {17,17,17,17,17,17,14},   // U
+  {17,17,17,17,17,10,4},    // V
+  {17,17,17,21,21,27,17},   // W
+  {17,17,10,4,10,17,17},    // X
+  {17,17,10,4,4,4,4},       // Y
+  {31,1,2,4,8,16,31},       // Z
+  {14,19,21,21,25,17,14},   // 0
+  {4,12,4,4,4,4,14},        // 1
+  {14,17,1,6,8,16,31},      // 2
+  {31,2,4,2,1,17,14},       // 3
+  {2,6,10,18,31,2,2},       // 4
+  {31,16,30,1,1,17,14},     // 5
+  {6,8,16,30,17,17,14},     // 6
+  {31,1,2,4,8,8,8},         // 7
+  {14,17,17,14,17,17,14},   // 8
+  {14,17,17,15,1,2,12},     // 9
+  {0,0,0,0,0,0,0},          // space
+  {0,0,0,31,0,0,0},         // -
+  {0,0,0,0,0,0,4},          // .
+  {1,2,2,4,8,8,16},         // /
+  {2,4,8,8,8,4,2},          // (
+  {8,4,2,2,2,4,8},          // )
+};
+static const char kFont5x7Chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -./()";
+
+int glyph5x7(char c) {
+  if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+  for (int i = 0; kFont5x7Chars[i]; ++i) {
+    if (kFont5x7Chars[i] == c) return i;
+  }
+  return -1;
+}
+
 // Whole-city map view: the full map fits the screen with a small margin.
 struct MapView {
   float cx = 0, cz = 0, halfX = 1, halfZ = 1;
@@ -3673,6 +3966,127 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
     disc(x + w - h * 0.5f, y + h * 0.5f, h * 0.5f, cr, cg, cb, ca, 10);
   };
 
+  // ---------------- title / login screen ---------------------------------
+  // Built from HUD quads, so it needs no image file and no extra shader.
+  if (hud.title) {
+    // Sky: night blue at the top, a warm sunset over the river.
+    const int bands = static_cast<int>(std::max(48.0f, ax * 56.0f));
+    for (int i = 0; i < bands; i++) {
+      const float t = static_cast<float>(i) / static_cast<float>(bands - 1);
+      const float y = -1.0f + 2.0f * t;
+      float r, g, b;
+      if (t < 0.58f) {
+        const float k = t / 0.58f;
+        r = lerpf(0.03f, 0.80f, k * k);
+        g = lerpf(0.05f, 0.42f, k * k);
+        b = lerpf(0.15f, 0.20f, k);
+      } else {
+        const float k = (t - 0.58f) / 0.42f;
+        r = lerpf(0.80f, 0.07f, k);
+        g = lerpf(0.42f, 0.07f, k);
+        b = lerpf(0.20f, 0.10f, k);
+      }
+      quad(-ax - 0.01f, y, ax * 2.0f + 0.02f, 2.0f / bands + 0.006f, r, g, b, 1.0f);
+    }
+    // Low sun over the river.
+    disc(ax * 0.58f, -0.10f, 0.34f, 1.0f, 0.58f, 0.24f, 0.75f, 44);
+    disc(ax * 0.58f, -0.10f, 0.24f, 1.0f, 0.82f, 0.44f, 0.65f, 44);
+    // City skyline with a few lit windows.
+    uint32_t hs = 0x7F4A7C15u;
+    auto hr = [&hs]() {
+      hs ^= hs << 13;
+      hs ^= hs >> 17;
+      hs ^= hs << 5;
+      return static_cast<float>(hs & 0xFFFFu) / 65535.0f;
+    };
+    for (float bx = -ax - 0.02f; bx < ax + 0.02f;) {
+      const float bw = 0.05f + hr() * 0.12f;
+      const float bh = 0.10f + hr() * 0.30f;
+      const float sk = 0.035f + hr() * 0.035f;
+      quad(bx, -0.44f, bw, bh, sk, sk * 1.05f, sk * 1.35f, 0.97f);
+      const int cols = static_cast<int>(bw / 0.026f);
+      const int rows = static_cast<int>(bh / 0.050f);
+      for (int cy = 0; cy < rows; cy++) {
+        for (int cx = 0; cx < cols; cx++) {
+          if (hr() > 0.20f) continue;
+          quad(bx + 0.008f + cx * 0.026f, -0.44f + 0.014f + cy * 0.050f, 0.010f,
+               0.016f, 1.0f, 0.78f, 0.40f, 0.35f + hr() * 0.30f);
+        }
+      }
+      bx += bw + 0.008f;
+    }
+    // Road at the bottom, with a warm kerb line.
+    quad(-ax - 0.01f, -1.02f, ax * 2.0f + 0.02f, 0.59f, 0.055f, 0.060f, 0.075f, 1.0f);
+    quad(-ax - 0.01f, -0.452f, ax * 2.0f + 0.02f, 0.010f, 0.88f, 0.64f, 0.30f, 0.55f);
+    // Soft dark panel so the logo stays readable.
+    quadN(-1.0f, 0.06f, 2.0f, 0.80f, 0.01f, 0.02f, 0.04f, 0.26f);
+
+    // Logo text in the 5x7 font, centred and fitted to the screen width.
+    auto titleText = [&](const char* s, float y, float maxW, float maxPx, float r,
+                         float g, float b, float a) {
+      const float n = static_cast<float>(std::strlen(s));
+      const float adv = 6.0f;
+      const float fit = std::min(maxW, ax * 1.86f);
+      const float px = std::min(maxPx, fit / std::max(n * adv, 1.0f));
+      const float w = (n * adv - 1.0f) * px;
+      const float x = -w * 0.5f;
+      auto draw = [&](float ox, float oy, float cr, float cg, float cb, float ca) {
+        float cx = x + ox;
+        for (const char* p = s; *p; ++p) {
+          const int gi = glyph5x7(*p);
+          if (gi < 0) {
+            cx += px * adv;
+            continue;
+          }
+          for (int row = 0; row < 7; row++) {
+            for (int col = 0; col < 5; col++) {
+              if (!(kFont5x7[gi][row] & (1u << (4 - col)))) continue;
+              quad(cx + col * px, y + (6 - row) * px + oy, px * 1.04f, px * 1.04f, cr,
+                   cg, cb, ca);
+            }
+          }
+          cx += px * adv;
+        }
+      };
+      draw(px * 1.1f, -px * 1.1f, 0.01f, 0.01f, 0.02f, 0.92f);
+      draw(0.0f, 0.0f, r, g, b, a);
+    };
+
+    // Cambodian flag ribbon under the city name.
+    const float flagW = std::min(1.52f, ax * 1.80f);
+    quad(-flagW * 0.5f, 0.620f, flagW, 0.018f, 0.05f, 0.19f, 0.62f, 0.96f);
+    quad(-flagW * 0.5f, 0.638f, flagW, 0.052f, 0.72f, 0.05f, 0.10f, 0.97f);
+    quad(-flagW * 0.5f, 0.690f, flagW, 0.018f, 0.05f, 0.19f, 0.62f, 0.96f);
+
+    titleText("CITY DRIVING", 0.905f, 0.66f, 0.0068f, 0.96f, 0.80f, 0.36f, 1.0f);
+    titleText("PHNOM PENH", 0.715f, 1.62f, 0.0260f, 0.97f, 0.98f, 1.0f, 1.0f);
+    titleText("DRIVE", 0.280f, 1.35f, 0.0480f, 0.99f, 0.82f, 0.30f, 1.0f);
+    titleText("PHNOM PENH - CAMBODIA", 0.185f, 0.92f, 0.0045f, 0.92f, 0.94f, 0.97f, 0.95f);
+    if (hud.loading) {
+      const float p = std::fmod(hud.titleTime * 0.35f, 1.0f);
+      quad(-0.55f, 0.130f, 1.10f, 0.012f, 1.0f, 1.0f, 1.0f, 0.18f);
+      quad(-0.55f, 0.130f, 1.10f * p, 0.012f, 1.0f, 0.80f, 0.32f, 0.95f);
+    }
+
+    // Start button, pulsing so it reads as the one thing to tap.
+    const float bw = std::min(1.02f, ax * 1.55f);
+    const float bx = -bw * 0.5f;
+    const float by = -0.560f;
+    const float bh = 0.150f;
+    const float pulse = 0.62f + 0.38f * std::sin(hud.titleTime * 3.0f);
+    panel(bx - 0.008f, by - 0.008f, bw + 0.016f, bh + 0.016f, 0.99f, 0.80f, 0.33f,
+          pulse);
+    panel(bx, by, bw, bh, 0.085f, 0.095f, 0.125f, 0.99f);
+    titleText("TAP TO START", by + 0.025f, bw * 0.72f, 0.0130f, 1.0f, 0.86f, 0.42f,
+              0.60f + 0.40f * pulse);
+    titleText("DRAG TO LOOK - PINCH TO ZOOM", -0.735f, 0.86f, 0.0040f, 0.86f, 0.89f,
+              0.93f, 0.90f);
+    titleText("MAP (C) OPENSTREETMAP - 3D MODELS CC0", -0.905f, 0.90f, 0.0034f, 0.72f,
+              0.76f, 0.82f, 0.85f);
+    text("V2.7", ax - 0.17f, 0.930f, 0.0075f, 0.85f, 0.88f, 0.92f, 0.80f);
+    return;
+  }
+
   // ---------------- full city map (opened by a tap on the minimap) --------
   if (hud.fullMap) {
     const MapView mv = fullMapView(game.map, ax);
@@ -3724,7 +4138,7 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
     tri(wx0 + wr0 * 0.76f, wy0, wx0 + wr0 * 0.52f, wy0 + wr0 * 0.17f, wx0 + wr0 * 0.52f,
         wy0 - wr0 * 0.17f, 0.95f, 0.96f, 0.98f, 0.85f);
     text(hud.swimming ? "SWIM" : "WALK", wx0 - textWidth(hud.swimming ? "SWIM" : "WALK", 0.0066f) * 0.5f,
-         wy0 - wr0 - 0.045f, 0.0066f, 0.95f, 0.96f, 0.98f, 0.95f);
+         wy0 - wr0 - 0.100f, 0.0066f, 0.95f, 0.96f, 0.98f, 0.95f);
 
     // ---------------- ENTER CAR ----------------
     const float ex = ax - 0.30f, ey = -0.12f, er = 0.14f;
@@ -3740,9 +4154,10 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
 
     // ---------------- JUMP ----------------
     const float jx = ax - 0.30f, jy = -0.52f, jr = 0.13f;
-    disc(jx, jy, jr, hud.jumpHeld ? 0.30f : 0.13f, hud.jumpHeld ? 0.62f : 0.15f,
-         hud.jumpHeld ? 0.42f : 0.17f, 0.70f, 22);
-    arc(jx, jy, jr * 0.87f, jr, 0.0f, 6.2831853f, 0.90f, 0.93f, 0.96f, 0.55f);
+    disc(jx, jy, jr, hud.jumpHeld ? 0.34f : 0.14f, hud.jumpHeld ? 0.06f : 0.06f,
+         hud.jumpHeld ? 0.06f : 0.07f, 0.82f, 24);
+    arc(jx, jy, jr * 0.86f, jr, 0.0f, 6.2831853f, hud.jumpHeld ? 1.0f : 0.86f,
+        hud.jumpHeld ? 0.32f : 0.22f, hud.jumpHeld ? 0.22f : 0.20f, 0.95f);
     // A small stick figure.
     disc(jx, jy + jr * 0.42f, jr * 0.15f, 1, 1, 1, 0.92f, 12);
     quad(jx - jr * 0.05f, jy - jr * 0.18f, jr * 0.10f, jr * 0.58f, 1, 1, 1, 0.92f);
@@ -3752,14 +4167,15 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
 
     // ---------------- RUN ----------------
     const float rx3 = ax - 0.66f, ry3 = -0.70f, rr3 = 0.13f;
-    disc(rx3, ry3, rr3, hud.runHeld ? 0.30f : 0.13f, hud.runHeld ? 0.62f : 0.15f,
-         hud.runHeld ? 0.42f : 0.17f, 0.70f, 22);
-    arc(rx3, ry3, rr3 * 0.87f, rr3, 0.0f, 6.2831853f, 0.90f, 0.93f, 0.96f, 0.55f);
+    disc(rx3, ry3, rr3, hud.runHeld ? 0.10f : 0.06f, hud.runHeld ? 0.40f : 0.26f,
+         hud.runHeld ? 0.12f : 0.09f, 0.82f, 24);
+    arc(rx3, ry3, rr3 * 0.86f, rr3, 0.0f, 6.2831853f, hud.runHeld ? 0.30f : 0.22f,
+        hud.runHeld ? 0.94f : 0.72f, hud.runHeld ? 0.36f : 0.30f, 0.95f);
     disc(rx3 - rr3 * 0.10f, ry3 + rr3 * 0.44f, rr3 * 0.15f, 1, 1, 1, 0.92f, 12);
     quad(rx3 - rr3 * 0.16f, ry3 - rr3 * 0.20f, rr3 * 0.12f, rr3 * 0.62f, 1, 1, 1, 0.92f);
     quad(rx3 + rr3 * 0.02f, ry3 - rr3 * 0.42f, rr3 * 0.34f, rr3 * 0.10f, 1, 1, 1, 0.92f);
-    text("RUN", rx3 - textWidth("RUN", 0.0058f) * 0.5f, ry3 - rr3 - 0.034f, 0.0058f, 0.96f,
-         0.97f, 0.98f, 0.95f);
+    text("SPRINT", rx3 - textWidth("SPRINT", 0.0058f) * 0.5f, ry3 - rr3 - 0.034f, 0.0058f,
+         0.96f, 0.97f, 0.98f, 0.95f);
 
     if (hud.swimming) {
       text("SWIMMING", -textWidth("SWIMMING", 0.0080f) * 0.5f, 0.60f, 0.0080f, 0.62f, 0.86f,
@@ -3848,12 +4264,16 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
   arc(gx, gy, gr * 0.88f, gr, 0.0f, 6.2831853f, 0.85f, 0.95f, 0.88f, 0.55f);
   tri(gx, gy + gr * 0.42f, gx - gr * 0.34f, gy - gr * 0.20f, gx + gr * 0.34f,
       gy - gr * 0.20f, 1, 1, 1, 0.9f);
+  text("GAS", gx - textWidth("GAS", 0.0058f) * 0.5f, gy - gr - 0.036f, 0.0058f, 0.96f,
+       0.97f, 0.98f, 0.95f);
   // Brake.
   const float bx = ax - 0.74f, by = -0.70f, br = 0.135f;
   disc(bx, by, br, hud.brakeHeld ? 0.92f : 0.30f, hud.brakeHeld ? 0.26f : 0.10f,
        hud.brakeHeld ? 0.22f : 0.12f, 0.70f, 20);
   arc(bx, by, br * 0.88f, br, 0.0f, 6.2831853f, 0.95f, 0.88f, 0.88f, 0.5f);
   quad(bx - br * 0.34f, by - br * 0.08f, br * 0.68f, br * 0.16f, 1, 1, 1, 0.9f);
+  text("BRAKE", bx - textWidth("BRAKE", 0.0058f) * 0.5f, by - br - 0.034f, 0.0058f, 0.96f,
+       0.97f, 0.98f, 0.95f);
   // Car button (enter / exit).
   const float cx2 = ax - 0.30f, cy2 = -0.16f, cr2 = 0.115f;
   disc(cx2, cy2, cr2, 0.12f, 0.13f, 0.15f, 0.62f, 20);
@@ -3863,39 +4283,52 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
   text("EXIT", cx2 - textWidth("EXIT", 0.0058f) * 0.5f, cy2 - cr2 - 0.034f, 0.0058f, 0.96f,
        0.97f, 0.98f, 0.95f);
 
-  // ---------------- minimap frame + label (top left) ----------------
-  const int mmPixels = static_cast<int>(std::min(width_, height_) * 0.30f);
-  const int mmLeft = static_cast<int>(0.045f * width_);
-  const int mmBottom = height_ - mmPixels - static_cast<int>(0.055f * height_);
-  const float mmX = (2.0f * mmLeft) / width_ - 1.0f;
-  const float mmY = (2.0f * mmBottom) / height_ - 1.0f;
-  const float mmH = (2.0f * mmPixels) / height_;
-  const float mmW = (2.0f * mmPixels) / width_;
-  const float bw = 0.006f;
-  quadN(mmX - bw, mmY + mmH, mmW + bw * 2, bw, 0.88f, 0.90f, 0.92f, 0.85f);   // top
-  quadN(mmX - bw, mmY - bw, mmW + bw * 2, bw, 0.88f, 0.90f, 0.92f, 0.85f);    // bottom
-  quadN(mmX - bw, mmY, bw, mmH, 0.88f, 0.90f, 0.92f, 0.85f);                  // left
-  quadN(mmX + mmW, mmY, bw, mmH, 0.88f, 0.90f, 0.92f, 0.85f);                 // right
-  // North marker.
+  // PLACE: jump to the next real Phnom Penh site (tour, one tap per place).
   {
-    const float nx = mmX + mmW * 0.5f, ny = mmY + mmH - 0.020f;
-    tri(nx, ny, nx - 0.013f, ny - 0.028f, nx + 0.013f, ny - 0.028f, 1, 1, 1, 0.95f);
-    text("N", nx - 0.010f, ny - 0.066f, 0.0068f, 1, 1, 1, 0.95f);
+    const float plx = ax - 0.60f, ply = -0.30f, plr = 0.085f;
+    disc(plx, ply, plr, 0.10f, 0.13f, 0.18f, 0.62f, 20);
+    arc(plx, ply, plr * 0.86f, plr, 0.0f, 6.2831853f, 0.86f, 0.75f, 0.36f, 0.55f);
+    // Map-pin glyph.
+    disc(plx, ply + plr * 0.16f, plr * 0.30f, 1.0f, 0.86f, 0.42f, 0.95f, 14);
+    tri(plx, ply - plr * 0.52f, plx - plr * 0.22f, ply - plr * 0.02f, plx + plr * 0.22f,
+        ply - plr * 0.02f, 1.0f, 0.86f, 0.42f, 0.95f);
+    disc(plx, ply + plr * 0.16f, plr * 0.11f, 0.10f, 0.13f, 0.18f, 0.95f, 10);
+    text("PLACE", plx - textWidth("PLACE", 0.0058f) * 0.5f, ply - plr - 0.034f, 0.0058f,
+         0.96f, 0.97f, 0.98f, 0.95f);
   }
-  // District name plate, with the hint that a tap opens the whole map.
+
+  // ---------------- round minimap frame + label (top left) ----------------
+  const hud::Layout L = hud::makeLayout(static_cast<float>(width_),
+                                        static_cast<float>(height_));
+  const float mmCX = (L.mapCX - width_ * 0.5f) / (height_ * 0.5f);
+  const float mmCY = (height_ * 0.5f - L.mapCY) / (height_ * 0.5f);
+  const float mmR = L.mapR / (height_ * 0.5f);
+  // Dark rim, a bright ring and a thin inner line: a round dial, not a box.
+  disc(mmCX, mmCY, mmR * 1.10f, 0.03f, 0.04f, 0.05f, 0.70f, 48);
+  arc(mmCX, mmCY, mmR * 0.99f, mmR * 1.075f, 0.0f, 6.2831853f, 0.92f, 0.94f, 0.96f,
+      0.90f);
+  arc(mmCX, mmCY, mmR * 0.95f, mmR * 0.975f, 0.0f, 6.2831853f, 0.10f, 0.12f, 0.14f, 0.55f);
+  // North marker on the rim.
   {
-    const float lw = mmW * 0.94f;
-    quadN(mmX + 0.004f, mmY - 0.048f, lw, 0.038f, 0.02f, 0.03f, 0.04f, 0.78f);
-    // text() works in height units, the frame above in NDC: scale x by ax.
-    text("PHNOM PENH", mmX * ax + 0.012f, mmY - 0.044f, 0.0066f, 0.96f, 0.96f, 0.96f, 0.98f);
-    text("TAP MAP", (mmX + mmW) * ax - 0.156f, mmY - 0.044f, 0.0052f, 0.70f, 0.86f, 0.98f,
-         0.95f);
+    const float nx = mmCX, ny = mmCY + mmR * 1.02f;
+    tri(nx, ny + 0.030f, nx - 0.015f, ny - 0.004f, nx + 0.015f, ny - 0.004f, 1, 1, 1, 0.98f);
+    text("N", nx - 0.0095f, ny - 0.044f, 0.0062f, 1, 1, 1, 0.95f);
+  }
+  // Name plate inside the bottom of the circle, so it never slides under the
+  // walk stick or the steering pad.
+  {
+    const float lw = mmR * 1.16f;
+    const float ly = mmCY - mmR * 0.78f;
+    panel(mmCX - lw * 0.5f, ly, lw, 0.036f, 0.01f, 0.02f, 0.03f, 0.70f);
+    text("PHNOM PENH", mmCX - lw * 0.5f + 0.010f, ly + 0.010f, 0.0052f, 0.96f, 0.96f, 0.96f,
+         0.98f);
   }
   // Player arrow at the centre of the minimap.
   {
-    const float cx = mmX + mmW * 0.5f, cy = mmY + mmH * 0.5f, mh = 0.026f;
-    const float px[3] = {cx, cx - mh * 0.62f, cx + mh * 0.62f};
-    const float py[3] = {cy + mh, cy - mh * 0.75f, cy - mh * 0.75f};
+    const float cx = mmCX, cy = mmCY, mh = 0.030f;
+    disc(cx, cy, mh * 1.10f, 0.03f, 0.04f, 0.05f, 0.45f, 16);
+    const float px[3] = {cx, cx - mh * 0.66f, cx + mh * 0.66f};
+    const float py[3] = {cy + mh, cy - mh * 0.78f, cy - mh * 0.78f};
     for (int i = 0; i < 3; i++) {
       hudVerts_.push_back(px[i]);
       hudVerts_.push_back(py[i]);
@@ -3910,7 +4343,51 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
   {
     char fb[16];
     std::snprintf(fb, sizeof(fb), "FPS %d", static_cast<int>(fps_ + 0.5f));
-    text(fb, -ax + 0.03f, 0.905f, 0.0062f, 0.72f, 0.94f, 0.80f, 0.92f);
+    text(fb, ax - 0.075f - textWidth(fb, 0.0062f), 0.665f, 0.0062f, 0.72f, 0.94f, 0.80f,
+         0.92f);
+  }
+
+  // ---------------- top centre: district and nearest real place ----------
+  // The khan name changes as the player drives from one area to the next, and
+  // the nearest landmark tells you what is around the corner.
+  {
+    const double mPerLon = 111320.0 * std::cos(game.map.lat0 * 3.14159265358979 / 180.0);
+    const char* zone = "PHNOM PENH";
+    double bestZone = 1e30;
+    for (int i = 0; i < kZoneCount; i++) {
+      const ZoneDef& zd = kZones[i];
+      const double zx = (zd.lon - game.map.lon0) * mPerLon;
+      const double zz = (game.map.lat0 - zd.lat) * 110574.0;
+      const double dd = (zx - game.px) * (zx - game.px) + (zz - game.pz) * (zz - game.pz);
+      if (dd < bestZone) {
+        bestZone = dd;
+        zone = zd.name;
+      }
+    }
+    const char* nearLabel = "";
+    double bestNear = 1e30;
+    for (int i = 0; i < kLandmarkCount; i++) {
+      const LandmarkDef& d = kLandmarks[i];
+      const double lx = (d.lon - game.map.lon0) * mPerLon;
+      const double lz = (game.map.lat0 - d.lat) * 110574.0;
+      const double dd = (lx - game.px) * (lx - game.px) + (lz - game.pz) * (lz - game.pz);
+      if (dd < bestNear) {
+        bestNear = dd;
+        nearLabel = d.label;
+      }
+    }
+    char nearLine[64];
+    const double met = std::sqrt(bestNear);
+    if (met >= 1000.0)
+      std::snprintf(nearLine, sizeof(nearLine), "%s %.1f KM", nearLabel, met / 1000.0);
+    else
+      std::snprintf(nearLine, sizeof(nearLine), "%s %d M", nearLabel,
+                    static_cast<int>(met + 0.5));
+    const float pw2 = std::max(textWidth(zone, 0.0064f), textWidth(nearLine, 0.0052f)) + 0.075f;
+    panel(-pw2 * 0.5f, 0.842f, pw2, 0.104f, 0.01f, 0.02f, 0.04f, 0.55f);
+    text(zone, -textWidth(zone, 0.0064f) * 0.5f, 0.905f, 0.0064f, 0.98f, 0.86f, 0.46f, 0.98f);
+    text(nearLine, -textWidth(nearLine, 0.0052f) * 0.5f, 0.862f, 0.0052f, 0.86f, 0.92f,
+         0.98f, 0.92f);
   }
 
   // ---------------- top right: clock, money, wanted stars ----------------
@@ -4029,8 +4506,11 @@ void Renderer::draw(const Game& game, const HudState& hud, float timeSeconds) {
   const float aspect = this->aspect();
   M4 proj = matPerspective(game.camFov, aspect, 0.4f, 1600.0f);
   const V3 eye = {game.camX, game.camY, game.camZ};
-  const V3 at = {game.px + std::sin(game.camYaw) * 9.0f, 1.35f,
-                 game.pz + std::cos(game.camYaw) * 9.0f};
+  // Free look: yaw turns the view around the player, pitch looks up and down.
+  const float viewYaw = game.camYaw + game.lookYaw;
+  const float cp = std::cos(game.camPitch), sp = std::sin(game.camPitch);
+  const V3 at = {eye.x + std::sin(viewYaw) * cp * 10.0f, eye.y + sp * 10.0f,
+                 eye.z + std::cos(viewYaw) * cp * 10.0f};
   M4 view = matLookAt(eye, at, {0, 1, 0});
   M4 vp = matMul(proj, view);
 
@@ -4252,27 +4732,44 @@ void Renderer::draw(const Game& game, const HudState& hud, float timeSeconds) {
   drawExplosions(vp, eye, timeSeconds);
 
   // Minimap content, or the whole city when the map is open.
-  const int mmPixels = static_cast<int>(std::min(width_, height_) * 0.30f);
-  const int mmLeft = static_cast<int>(0.055f * width_);
-  const int mmBottom = height_ - mmPixels - static_cast<int>(0.055f * height_);
-  if (hud.fullMap) {
+  const hud::Layout L = hud::makeLayout(static_cast<float>(width_),
+                                        static_cast<float>(height_));
+  if (hud.title) {
+    // Title screen on top: no minimap or buttons behind it.
+  } else if (hud.fullMap) {
     drawFullMap(game);
   } else if (minimapVerts_ > 0) {
+    const int mmPixels = static_cast<int>(L.mapR * 2.0f);
+    const int mmLeft = static_cast<int>(L.mapCX - L.mapR);
+    const int mmBottom = static_cast<int>(height_ - (L.mapCY + L.mapR));
     glEnable(GL_SCISSOR_TEST);
     glScissor(mmLeft, mmBottom, mmPixels, mmPixels);
-    glClearColor(0.16f, 0.19f, 0.18f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    glDisable(GL_SCISSOR_TEST);
-    glClearColor(0.55f, 0.62f, 0.70f, 1.0f);
     glViewport(mmLeft, mmBottom, mmPixels, mmPixels);
     glDisable(GL_DEPTH_TEST);   // the map overlay is always on top
+    glUseProgram(hudProg_);
+    // The round mask: everything outside the circle is thrown away.
+    glUniform4f(uHudClip_, L.mapCX, height_ - L.mapCY, L.mapR - 1.0f, 1.0f);
+    const M4 identity = matIdentity();
+    glUniformMatrix4fv(uHudMvp_, 1, GL_FALSE, identity.m);
+    // Dark disc behind the roads, so the map is readable day and night.
+    {
+      const float bg[36] = {-1, -1, 0.10f, 0.13f, 0.12f, 1,  1, -1, 0.10f, 0.13f, 0.12f, 1,
+                            1, 1, 0.10f, 0.13f, 0.12f, 1,     -1, -1, 0.10f, 0.13f, 0.12f, 1,
+                            1, 1, 0.10f, 0.13f, 0.12f, 1,     -1, 1, 0.10f, 0.13f, 0.12f, 1};
+      glBindBuffer(GL_ARRAY_BUFFER, hudVbo_);
+      glBufferData(GL_ARRAY_BUFFER, sizeof(bg), bg, GL_DYNAMIC_DRAW);
+      glEnableVertexAttribArray(0);
+      glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 24, nullptr);
+      glEnableVertexAttribArray(3);
+      glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, 24, reinterpret_cast<void*>(8));
+      glDrawArrays(GL_TRIANGLES, 0, 6);
+      glDisableVertexAttribArray(3);
+      glDisableVertexAttribArray(0);
+    }
     // World +Z is south, so flip the vertical axis to keep north pointing up.
-    // The player is baked into the ortho box: no extra matrix multiply, which
-    // used to shift the map in NDC space and blank it out far from the origin.
     const float r = hud.minimapRange;
     M4 mm = matOrtho(game.px - r, game.px + r, game.pz + r, game.pz - r, -100.0f,
                      100.0f);
-    glUseProgram(hudProg_);
     glUniformMatrix4fv(uHudMvp_, 1, GL_FALSE, mm.m);
     glBindBuffer(GL_ARRAY_BUFFER, minimapVbo_);
     glEnableVertexAttribArray(0);
@@ -4282,6 +4779,8 @@ void Renderer::draw(const Game& game, const HudState& hud, float timeSeconds) {
     glDrawArrays(GL_TRIANGLES, 0, minimapVerts_);
     glDisableVertexAttribArray(3);
     glDisableVertexAttribArray(0);
+    glUniform4f(uHudClip_, 0.0f, 0.0f, 0.0f, 0.0f);
+    glDisable(GL_SCISSOR_TEST);
     glEnable(GL_DEPTH_TEST);
     glViewport(0, 0, width_, height_);
   }

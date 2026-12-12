@@ -11,6 +11,12 @@ assets_src/cc0/*.part
 # Cooked CC0 models: rebuilt by the build (fetch + cook), not committed.
 app/src/main/assets/models/city/
 
+# Poly Haven downloads: fetched and packed during the build (tools/fetch_polyhaven.py).
+assets_src/polyhaven/*.glb
+assets_src/polyhaven/manifest.json
+assets_src/polyhaven/catalog.json
+assets_src/polyhaven/*.src/
+
 # Catalogue snapshot and Python byte code.
 assets_src/cc0/catalog.json
 __pycache__/

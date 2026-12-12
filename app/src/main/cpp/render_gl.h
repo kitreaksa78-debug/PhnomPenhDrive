@@ -27,6 +27,10 @@ struct HudState {
   // On foot: walk stick on the left, ENTER CAR / JUMP / RUN on the right.
   bool onFoot = false;
   bool swimming = false;
+  // Title / login screen: the world is ready behind it, one tap starts play.
+  bool title = false;
+  float titleTime = 0.0f;
+  bool loading = false;
   bool nearCar = false;
   bool enterHeld = false;
   bool jumpHeld = false;
@@ -100,6 +104,9 @@ class Renderer {
   void planParkedVehicles(const MapData& map);
   // Trees, street props and boats along the roads and the river.
   void planStreetFurniture(const MapData& map);
+  // Phnom Penh landmarks (Wat Phnom, Royal Palace, Central Market...) placed
+  // at their real OpenStreetMap coordinates with the closest CC0 mesh.
+  void planLandmarks(const MapData& map);
   // Streamed CC0 meshes: a building, tree or prop uploads when the camera
   // comes close and gives its buffers back when it leaves.
   bool ensureModel(int index);
@@ -182,6 +189,7 @@ class Renderer {
     int kind = -1;            // CityKind for buildings, -1 for cars
     float meshHeight = 1.0f;  // raw mesh height, metres
     float meshSpanX = 1.0f, meshSpanZ = 1.0f;   // raw mesh footprint
+    float targetH = 0.0f;     // real height in metres for street props, 0 = auto
     bool resident = false;    // GL buffers and textures are uploaded
     int lastUse = 0;          // frame number of the last draw
     // Wheels split out of the mesh so they can spin about their own axle.
@@ -216,6 +224,7 @@ class Renderer {
   AssetLoader loader_;
   std::vector<ImportedInst> propInst_;
   std::unordered_map<uint64_t, std::vector<int>> propCells_;
+  std::vector<ImportedInst> landmarkInst_;
   // Parked vehicles planned once from the road network. The 200 m cell index
   // keeps the per-frame scan to the few cells around the camera.
   std::vector<ImportedInst> parkedInst_;
@@ -263,6 +272,8 @@ class Renderer {
   int uCarWheelC_ = -1, uCarWheelR_ = -1, uCarWheelA_ = -1;
   int uWaterMvp_ = -1, uWaterCam_ = -1, uWaterTime_ = -1, uWaterFog_ = -1, uWaterFogColor_ = -1;
   int uHudMvp_ = -1;
+  int uHudClip_ = -1;    // circular clip for the round minimap
+  int playerMesh_ = -1;  // index of the player's own body mesh
   int uSkySun_ = -1, uSkyAspect_ = -1, uSkyNight_ = -1;
 
   // PBR program uniforms.

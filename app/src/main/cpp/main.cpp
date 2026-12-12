@@ -21,6 +21,8 @@
 
 #include "core_game.h"
 #include "core_math.h"
+#include "hud_layout.h"
+#include "landmarks.h"
 #include "render_gl.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "PPDrive", __VA_ARGS__)
@@ -101,6 +103,7 @@ struct AppState {
 
   bool gameReady = false;
   bool rendererReady = false;
+  bool started = false;   // false: the title / login screen is showing
   bool initFailed = false;
   bool firstFrameLogged = false;
   bool assetsLoaded = false;
@@ -111,8 +114,13 @@ struct AppState {
   bool gas = false, brake = false;
   float moveX = 0.0f, moveZ = 0.0f;
   bool runHeld = false, jumpHeld = false, enterHeld = false;
+  // Camera drag and pinch, collected per frame.
+  float lookX = 0.0f, lookY = 0.0f, zoom = 0.0f;
   // One-frame requests, cleared after the next update.
   bool enterCar = false, exitCar = false, jumpPressed = false;
+  // PLACE button: jump the car to the next real Phnom Penh site.
+  bool tourNext = false;
+  int tourIndex = -1;
   double startTime = 0.0;
 };
 
@@ -277,7 +285,102 @@ void firstFrameInit(android_app* app) {
 
 // --------------------------------------------------------------- input ----
 
+// Touch bookkeeping: every finger keeps a role from the moment it lands, so a
+// slide off a button does not suddenly steer the car.
+enum TouchRole { TR_FREE = -1, TR_STICK = 1, TR_LOOK = 2, TR_BTN = 3, TR_MAP = 4,
+                 TR_DEAD = 5 };
+
+struct TouchSlot {
+  int32_t id = -1;
+  int role = TR_FREE;
+  int btn = -1;
+  float x = 0, y = 0;    // current position
+  float x0 = 0, y0 = 0;  // where the finger landed
+};
+TouchSlot gTouch[10];
+float gPinchDist = 0.0f;
+
+int touchFind(int32_t id) {
+  for (int i = 0; i < 10; i++)
+    if (gTouch[i].id == id) return i;
+  return -1;
+}
+
+int touchNew(int32_t id) {
+  for (int i = 0; i < 10; i++) {
+    if (gTouch[i].id < 0) {
+      gTouch[i] = TouchSlot{};
+      gTouch[i].id = id;
+      return i;
+    }
+  }
+  return -1;
+}
+
+void touchDrop(int slot) {
+  if (slot < 0) return;
+  gTouch[slot] = TouchSlot{};
+  gPinchDist = 0.0f;
+}
+
+void zeroControls() {
+  g.steer = 0.0f;
+  g.gas = g.brake = false;
+  g.moveX = g.moveZ = 0.0f;
+  g.runHeld = g.jumpHeld = g.enterHeld = false;
+}
+
+// Buttons that stay pressed while the finger stays on them.
+void refreshHolds() {
+  bool car = false, second = false, third = false;
+  for (const TouchSlot& t : gTouch) {
+    if (t.id < 0 || t.role != TR_BTN) continue;
+    if (t.btn == 0) car = true;
+    else if (t.btn == 1) second = true;
+    else if (t.btn == 2) third = true;
+  }
+  g.enterHeld = car;
+  if (g.game.onFoot) {
+    g.jumpHeld = second;
+    g.runHeld = third;
+    g.gas = false;
+    g.brake = false;
+  } else {
+    g.jumpHeld = false;
+    g.runHeld = false;
+    g.gas = second;
+    g.brake = third;
+  }
+}
+
+// The left pad: walk while on foot, steer while driving.
+void updateStick(const pp::hud::Layout& L) {
+  float sx = 0.0f, sy = 0.0f;
+  bool held = false;
+  for (const TouchSlot& t : gTouch) {
+    if (t.id < 0 || t.role != TR_STICK) continue;
+    const float dx = (t.x - L.px(L.stickX)) / L.ps(L.stickR);
+    const float dy = (t.y - L.py(L.stickY)) / L.ps(L.stickR);
+    const float len = std::hypot(dx, dy);
+    const float k = len > 1.0f ? 1.0f / len : 1.0f;
+    sx = dx * k;
+    sy = dy * k;
+    held = true;
+    break;
+  }
+  if (!held) {
+    g.steer = 0.0f;
+    g.moveX = 0.0f;
+    g.moveZ = 0.0f;
+    return;
+  }
+  g.steer = pp::clampf(sx, -1.0f, 1.0f);
+  g.moveX = pp::clampf(sx, -1.0f, 1.0f);
+  g.moveZ = pp::clampf(-sy, -1.0f, 1.0f);   // push up to walk forward
+}
+
 int32_t handleInput(android_app* app, AInputEvent* event) {
+  (void)app;
   if (AInputEvent_getType(event) != AINPUT_EVENT_TYPE_MOTION) {
     return 0;
   }
@@ -289,112 +392,161 @@ int32_t handleInput(android_app* app, AInputEvent* event) {
   const float w = static_cast<float>(g.width);
   const float h = static_cast<float>(g.height);
   if (w <= 0 || h <= 0) return 1;
+  const pp::hud::Layout L = pp::hud::makeLayout(w, h);
 
-  // The minimap sits top left (see Renderer::buildHud). A tap on it opens the
-  // whole city map; any tap while the map is open closes it again.
-  {
-    const float mmPx = std::min(w, h) * 0.30f;
-    const float mmX0 = 0.045f * w, mmY0 = 0.055f * h;
-    if (masked == AMOTION_EVENT_ACTION_DOWN && count > 0) {
-      const float tx = AMotionEvent_getX(event, 0), ty = AMotionEvent_getY(event, 0);
-      const bool onMap = tx >= mmX0 - 12.0f && tx <= mmX0 + mmPx + 12.0f &&
-                         ty >= mmY0 - 12.0f && ty <= mmY0 + mmPx + 12.0f;
-      if (onMap) {
-        g.hud.fullMap = true;
-      } else if (g.hud.fullMap) {
-        g.hud.fullMap = false;
-      }
+  // Title screen: the first tap starts the game. No other touch does anything.
+  if (!g.started) {
+    if (masked == AMOTION_EVENT_ACTION_DOWN) {
+      g.started = true;
+      zeroControls();
     }
+    return 1;
+  }
+
+  const bool onFoot = g.game.onFoot;
+  // A finger can be a few pixels off the drawn circle and still press it.
+  const float pad = 1.12f;
+
+  if (masked == AMOTION_EVENT_ACTION_DOWN || masked == AMOTION_EVENT_ACTION_POINTER_DOWN) {
+    const int32_t id = AMotionEvent_getPointerId(event, index);
+    const float x = AMotionEvent_getX(event, index);
+    const float y = AMotionEvent_getY(event, index);
+    const int slot = touchNew(id);
+    if (slot < 0) return 1;
+    gTouch[slot].x = x;
+    gTouch[slot].y = y;
+    gTouch[slot].x0 = x;
+    gTouch[slot].y0 = y;
+    gTouch[slot].role = TR_DEAD;
+
+    // The whole city map is open: any tap closes it.
     if (g.hud.fullMap) {
-      g.steer = 0.0f;
-      g.gas = false;
-      g.brake = false;
+      g.hud.fullMap = false;
+      zeroControls();
       return 1;
     }
-  }
-
-  // Touch helpers: the HUD is drawn in units of screen height, so a button at
-  // (bx, by) sits here in pixels.
-  const float axH = w / h;
-  auto hudX = [&](float hx) { return w * 0.5f + hx * (h * 0.5f); };
-  auto hudY = [&](float hy) { return h * 0.5f - hy * (h * 0.5f); };
-  struct Btn {
-    float x, y, r;
-  };
-  Btn btns[3];
-  int nbtn = 0;
-  const bool onFoot = g.game.onFoot;
-  if (onFoot) {
-    btns[nbtn++] = {hudX(axH - 0.30f), hudY(-0.12f), 0.14f * h * 0.5f};   // enter car
-    btns[nbtn++] = {hudX(axH - 0.30f), hudY(-0.52f), 0.13f * h * 0.5f};   // jump
-    btns[nbtn++] = {hudX(axH - 0.66f), hudY(-0.70f), 0.13f * h * 0.5f};   // run
-  } else {
-    btns[nbtn++] = {hudX(axH - 0.30f), hudY(-0.16f), 0.115f * h * 0.5f};  // exit car
-  }
-  auto hitButton = [&](float x, float y) {
-    for (int b = 0; b < nbtn; b++) {
-      const float dx = x - btns[b].x, dy = y - btns[b].y;
-      if (dx * dx + dy * dy <= btns[b].r * btns[b].r * 1.25f) return b;
+    // A finger on the round minimap: a tap opens the whole map, two fingers
+    // pinch the map. The tap is decided when the finger lifts.
+    if (pp::hud::hitCircle(x, y, L.mapCX, L.mapCY, L.mapR * 1.10f)) {
+      gTouch[slot].role = TR_MAP;
+      return 1;
     }
-    return -1;
-  };
-
-  float steer = 0.0f, moveX = 0.0f, moveZ = 0.0f;
-  bool gas = false, brake = false, run = false, enter = false, jump = false;
-  for (int32_t i = 0; i < count; i++) {
-    if (masked == AMOTION_EVENT_ACTION_POINTER_UP && i == index) continue;
-    const float x = AMotionEvent_getX(event, i);
-    const float y = AMotionEvent_getY(event, i);
-    const int b = hitButton(x, y);
-    if (b >= 0) {
-      if (b == 0) {
-        // Car button: get in on foot, get out while driving.
-        if (masked == AMOTION_EVENT_ACTION_DOWN || masked == AMOTION_EVENT_ACTION_POINTER_DOWN) {
-          g.enterCar = true;
-          g.exitCar = true;
-        }
-        g.enterHeld = true;
-      } else if (b == 1) {
-        if (masked == AMOTION_EVENT_ACTION_DOWN || masked == AMOTION_EVENT_ACTION_POINTER_DOWN) {
-          g.jumpPressed = true;
-        }
-        g.jumpHeld = true;
-      } else if (b == 2) {
-        run = true;
-        g.runHeld = true;
-      }
-      continue;
+    // PLACE: one tap moves the car to the next real site (tour).
+    if (!onFoot && pp::hud::hitCircle(x, y, L.px(L.placeX), L.py(L.placeY),
+                                      L.ps(L.placeR) * 1.25f)) {
+      g.tourNext = true;
+      gTouch[slot].role = TR_DEAD;
+      return 1;
     }
+
+    int btn = -1;
     if (onFoot) {
-      // Left half of the screen is the walk stick.
-      if (x < w * 0.55f) {
-        moveX = pp::clampf((x - w * 0.20f) / (w * 0.16f), -1.0f, 1.0f);
-        moveZ = pp::clampf((h * 0.47f - y) / (h * 0.20f), -1.0f, 1.0f);
-      }
-    } else if (x < w * 0.45f) {
-      steer = pp::clampf((x - w * 0.20f) / (w * 0.18f), -1.0f, 1.0f);
-    } else if (x > w * 0.55f) {
-      if (y > h * 0.55f) gas = true;
-      else brake = true;
+      if (pp::hud::hitCircle(x, y, L.px(L.carX), L.py(L.carY), L.ps(L.carR) * pad)) btn = 0;
+      else if (pp::hud::hitCircle(x, y, L.px(L.jumpX), L.py(L.jumpY), L.ps(L.jumpR) * pad)) btn = 1;
+      else if (pp::hud::hitCircle(x, y, L.px(L.runX), L.py(L.runY), L.ps(L.runR) * pad)) btn = 2;
+    } else {
+      if (pp::hud::hitCircle(x, y, L.px(L.exitX), L.py(L.exitY), L.ps(L.exitR) * pad)) btn = 0;
+      else if (pp::hud::hitCircle(x, y, L.px(L.gasX), L.py(L.gasY), L.ps(L.gasR) * pad)) btn = 1;
+      else if (pp::hud::hitCircle(x, y, L.px(L.brakeX), L.py(L.brakeY), L.ps(L.brakeR) * pad)) btn = 2;
     }
+    if (btn >= 0) {
+      gTouch[slot].role = TR_BTN;
+      gTouch[slot].btn = btn;
+      if (btn == 0) {
+        if (onFoot) g.enterCar = true;
+        else g.exitCar = true;
+      } else if (onFoot && btn == 1) {
+        g.jumpPressed = true;
+      }
+      refreshHolds();
+      return 1;
+    }
+    if (pp::hud::hitCircle(x, y, L.px(L.stickX), L.py(L.stickY), L.ps(L.stickR) * 1.25f)) {
+      gTouch[slot].role = TR_STICK;
+      updateStick(L);
+      return 1;
+    }
+    // Anywhere else: drag to look around.
+    gTouch[slot].role = TR_LOOK;
+    return 1;
   }
-  if (masked == AMOTION_EVENT_ACTION_UP || masked == AMOTION_EVENT_ACTION_CANCEL) {
-    steer = 0.0f;
-    gas = false;
-    brake = false;
-    run = false;
-    moveX = 0.0f;
-    moveZ = 0.0f;
-    g.enterHeld = false;
-    g.jumpHeld = false;
-    g.runHeld = false;
+
+  if (masked == AMOTION_EVENT_ACTION_MOVE) {
+    // Move every finger we know about. One finger looks around; two fingers
+    // pinch (the camera on the street, the map on the minimap).
+    int free1 = -1, free2 = -1, nfree = 0;
+    for (int i = 0; i < 10; i++) {
+      if (gTouch[i].id < 0) continue;
+      if (gTouch[i].role != TR_LOOK && gTouch[i].role != TR_MAP) continue;
+      if (nfree == 0) free1 = i;
+      else if (nfree == 1) free2 = i;
+      nfree++;
+    }
+    for (int32_t i = 0; i < count; i++) {
+      const int32_t id = AMotionEvent_getPointerId(event, i);
+      const int slot = touchFind(id);
+      if (slot < 0) continue;
+      const float x = AMotionEvent_getX(event, i);
+      const float y = AMotionEvent_getY(event, i);
+      // With two fingers down the drag must not also swing the view.
+      if (nfree < 2 && gTouch[slot].role == TR_LOOK && !g.hud.fullMap) {
+        g.lookX -= (x - gTouch[slot].x) * 0.0060f;
+        g.lookY -= (y - gTouch[slot].y) * 0.0060f;
+      }
+      gTouch[slot].x = x;
+      gTouch[slot].y = y;
+    }
+    updateStick(L);
+
+    if (nfree >= 2 && free1 >= 0 && free2 >= 0) {
+      const float dx = gTouch[free1].x - gTouch[free2].x;
+      const float dy = gTouch[free1].y - gTouch[free2].y;
+      const float d = std::hypot(dx, dy);
+      if (gPinchDist > 1.0f && d > 1.0f) {
+        const float mx = (gTouch[free1].x + gTouch[free2].x) * 0.5f;
+        const float my = (gTouch[free1].y + gTouch[free2].y) * 0.5f;
+        const bool onMap = pp::hud::hitCircle(mx, my, L.mapCX, L.mapCY, L.mapR * 2.2f);
+        if (onMap) {
+          g.hud.minimapRange =
+              pp::clampf(g.hud.minimapRange * (gPinchDist / d), 90.0f, 900.0f);
+        } else {
+          g.zoom += (d - gPinchDist) / (h * 0.5f);
+        }
+      }
+      gPinchDist = d;
+    } else {
+      gPinchDist = 0.0f;
+    }
+    return 1;
   }
-  g.steer = steer;
-  g.gas = gas;
-  g.brake = brake;
-  g.moveX = moveX;
-  g.moveZ = moveZ;
-  g.runHeld = run;
+
+  if (masked == AMOTION_EVENT_ACTION_POINTER_UP) {
+    const int32_t id = AMotionEvent_getPointerId(event, index);
+    touchDrop(touchFind(id));
+    refreshHolds();
+    updateStick(L);
+    return 1;
+  }
+  if (masked == AMOTION_EVENT_ACTION_UP) {
+    const int slot = touchFind(AMotionEvent_getPointerId(event, 0));
+    if (slot >= 0 && gTouch[slot].role == TR_MAP && !g.hud.fullMap) {
+      // A tap on the minimap (not a pinch drag) opens the whole city map.
+      const float moved = std::hypot(gTouch[slot].x - gTouch[slot].x0,
+                                     gTouch[slot].y - gTouch[slot].y0);
+      if (moved < 26.0f) g.hud.fullMap = true;
+    }
+    touchDrop(slot);
+    refreshHolds();
+    updateStick(L);
+    gPinchDist = 0.0f;
+    return 1;
+  }
+  if (masked == AMOTION_EVENT_ACTION_CANCEL) {
+    for (int i = 0; i < 10; i++) gTouch[i] = TouchSlot{};
+    zeroControls();
+    gPinchDist = 0.0f;
+    return 1;
+  }
   return 1;
 }
 
@@ -456,8 +608,14 @@ void android_main(android_app* app) {
     if (dt > 0.1f) dt = 0.1f;
     if (dt < 0.0f) dt = 0.0f;
 
-    // Nothing moves while the whole city map is open.
-    const bool mapOpen = g.hud.fullMap;
+    // The title screen keeps the city still until the player taps START.
+    const bool title = !g.started;
+    g.hud.title = title;
+    g.hud.titleTime = static_cast<float>(now - g.startTime);
+    if (title) g.hud.fullMap = false;
+
+    // Nothing moves while the whole city map is open or the title shows.
+    const bool mapOpen = g.hud.fullMap || title;
     pp::InputState in;
     in.steer = mapOpen ? 0.0f : g.steer;
     in.throttle = (!mapOpen && g.gas) ? 1.0f : 0.0f;
@@ -468,10 +626,36 @@ void android_main(android_app* app) {
     in.jump = !mapOpen && g.jumpPressed;
     in.enterCar = !mapOpen && g.game.onFoot && g.enterCar;
     in.exitCar = !mapOpen && !g.game.onFoot && g.exitCar;
-    g.game.update(dt, in);
+    in.lookX = mapOpen ? 0.0f : g.lookX;
+    in.lookY = mapOpen ? 0.0f : g.lookY;
+    in.zoom = mapOpen ? 0.0f : g.zoom;
+    if (!title) g.game.update(dt, in);
+    // PLACE button: put the player on the nearest road beside the next real
+    // site, facing it. Traffic and people respawn around the new spot.
+    if (g.tourNext && !mapOpen) {
+      g.tourNext = false;
+      g.tourIndex = (g.tourIndex + 1) % pp::kLandmarkCount;
+      const pp::LandmarkDef& d = pp::kLandmarks[g.tourIndex];
+      float wx = 0.0f, wz = 0.0f;
+      g.game.worldFromLatLon(d.lat, d.lon, &wx, &wz);
+      float rx = wx, rz = wz, rh = d.heading;
+      if (g.game.map.nearestRoadPoint(wx, wz, 500.0f, &rx, &rz, &rh)) {
+        const float face = std::atan2(wx - rx, wz - rz);
+        g.game.resetPlayer(rx, rz, face);
+      } else {
+        g.game.resetPlayer(wx, wz, rh);
+      }
+      g.game.respawnActors();
+      flog("tour: place %d/%d %s at %.1f,%.1f", g.tourIndex + 1, pp::kLandmarkCount,
+           d.label, g.game.px, g.game.pz);
+    }
+    g.tourNext = false;
     g.enterCar = false;
     g.exitCar = false;
     g.jumpPressed = false;
+    g.lookX = 0.0f;
+    g.lookY = 0.0f;
+    g.zoom = 0.0f;
 
     g.hud.steer = g.game.steerSmooth;
     g.hud.throttle = in.throttle;

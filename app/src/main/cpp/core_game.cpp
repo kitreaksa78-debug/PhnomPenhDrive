@@ -676,6 +676,24 @@ void Game::update(float dt, const InputState& in) {
   timeOfDay += dt * (24.0f / 1440.0f);   // one game day per 24 real minutes
   if (timeOfDay >= 24.0f) timeOfDay -= 24.0f;
 
+  // Free look and zoom. The view eases back behind the player after a short
+  // pause, so the camera never fights the steering.
+  if (in.lookX != 0.0f || in.lookY != 0.0f) {
+    lookYaw = clampf(lookYaw + in.lookX, -2.9f, 2.9f);
+    camPitch = clampf(camPitch + in.lookY, -0.80f, 0.80f);
+    lookIdle = 0.0f;
+  } else {
+    lookIdle += dt;
+  }
+  if (in.zoom != 0.0f) {
+    camDist = clampf(camDist * (1.0f - in.zoom), 0.55f, 2.1f);
+  }
+  if (lookIdle > 2.5f) {
+    const float kz = clampf(dt * 1.6f, 0.0f, 1.0f);
+    lookYaw = lerpf(lookYaw, 0.0f, kz);
+    camPitch = lerpf(camPitch, 0.0f, kz);
+  }
+
   // On foot: walk, run, jump, then bring the camera down to head height.
   if (onFoot || in.exitCar) {
     if (in.exitCar) exitCar();
@@ -684,14 +702,15 @@ void Game::update(float dt, const InputState& in) {
     updatePeds(dt);
     updatePlanes(dt);
 
-    const float fwdX = std::sin(camYaw), fwdZ = std::cos(camYaw);
-    const float back = 5.8f;
+    const float yaw = camYaw + lookYaw;
+    const float fwdX = std::sin(yaw), fwdZ = std::cos(yaw);
+    const float back = 5.0f * camDist;
     const float wantX = px - fwdX * back;
     const float wantZ = pz - fwdZ * back;
     const float k = clampf(dt * 6.0f, 0.0f, 1.0f);
     camX = lerpf(camX, wantX, k);
     camZ = lerpf(camZ, wantZ, k);
-    camY = lerpf(camY, 2.75f + jumpY, clampf(dt * 4.0f, 0.0f, 1.0f));
+    camY = lerpf(camY, 2.05f + 0.35f * camDist + jumpY, clampf(dt * 4.0f, 0.0f, 1.0f));
     for (int i = 0; i < 12 && cameraBlocked(camX, camZ); i++) {
       camX = lerpf(camX, px, 0.34f);
       camZ = lerpf(camZ, pz, 0.34f);
@@ -753,10 +772,12 @@ void Game::update(float dt, const InputState& in) {
   carHeading = heading;
 
   // Chase camera: close and low, like a third-person driving game.
-  const float back = 8.2f + sp * 0.07f;
-  const float height = 3.55f + sp * 0.022f;
-  const float wantX = px - fwdX * back;
-  const float wantZ = pz - fwdZ * back;
+  const float camHeading = heading + lookYaw;
+  const float camFX = std::sin(camHeading), camFZ = std::cos(camHeading);
+  const float back = (8.2f + sp * 0.07f) * camDist;
+  const float height = (3.55f + sp * 0.022f) * (0.60f + 0.40f * camDist);
+  const float wantX = px - camFX * back;
+  const float wantZ = pz - camFZ * back;
   const float k = clampf(dt * (4.0f + sp * 0.12f), 0.0f, 1.0f);
   camX = lerpf(camX, wantX, k);
   camZ = lerpf(camZ, wantZ, k);

@@ -76,6 +76,10 @@ Palette pedPalette(int variant);
 
 void buildVehicleMesh(int variant, MeshData* out);
 void buildPedMesh(int variant, MeshData* out);
+// The player: a taller figure with a short-sleeve shirt, jeans and sneakers.
+// style 0 = dark shirt, 1 = white shirt. Better kept apart from the crowd.
+void buildPlayerMesh(int style, MeshData* out);
+constexpr int kPlayerVariants = 2;
 // Passenger jet; variant 0 = narrow body, 1 = wide body.
 void buildPlaneMesh(int variant, MeshData* out);
 

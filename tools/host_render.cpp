@@ -15,6 +15,7 @@
 #define EGL_PLATFORM_SURFACELESS_MESA 0x31DD
 #endif
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +24,7 @@
 #include <vector>
 
 #include "../app/src/main/cpp/core_game.h"
+#include "../app/src/main/cpp/landmarks.h"
 #include "../app/src/main/cpp/core_math.h"
 #include "../app/src/main/cpp/render_gl.h"
 
@@ -213,6 +215,15 @@ int main(int argc, char** argv) {
     printf("full map drawn\n");
   }
 
+  // PP_TITLE=1 draws the login / title screen on top of the city.
+  if (getenv("PP_TITLE")) {
+    hud.title = true;
+    hud.titleTime = 2.4f;
+    renderer.draw(game, hud, 30.0f);
+    hud.title = false;
+    printf("title screen drawn\n");
+  }
+
   const GLenum err = glGetError();
   if (err != GL_NO_ERROR) printf("GL ERROR 0x%x\n", err);
 
@@ -270,5 +281,53 @@ int main(int argc, char** argv) {
     return p[0] + p[1] + p[2];
   };
   printf("pixel sums: sky=%d road=%d corner=%d\n", at(640, 650), at(640, 120), at(5, 5));
+
+  // PP_TOUR=1: stop at every real place in landmarks.h in turn and write one
+  // frame per place (out_00.ppm, out_01.ppm ...). This is how the whole city is
+  // looked at from one area to the next without a phone.
+  if (getenv("PP_TOUR")) {
+    std::string base = outPath;
+    const size_t dot = base.rfind('.');
+    if (dot != std::string::npos) base = base.substr(0, dot);
+    in.throttle = 0.0f;
+    in.steer = 0.0f;
+    hud.onFoot = false;
+    for (int li = 0; li < pp::kLandmarkCount; li++) {
+      const pp::LandmarkDef& d = pp::kLandmarks[li];
+      float wx = 0.0f, wz = 0.0f;
+      game.worldFromLatLon(d.lat, d.lon, &wx, &wz);
+      // Stand on the exact plot, so the whole site is in front of the camera.
+      game.resetPlayer(wx, wz, d.heading);
+      game.respawnActors();
+      const float alt = std::min(140.0f, std::max(24.0f, d.height * 0.6f + 18.0f));
+      const float back = alt * 1.6f + 30.0f;   // whole site in the frame
+      game.camY = alt;
+      game.camX = game.px - std::sin(game.camYaw) * back;
+      game.camZ = game.pz - std::cos(game.camYaw) * back;
+      for (int f = 0; f < 14; f++) renderer.draw(game, hud, 40.0f + li * 2.0f + f / 60.0f);
+      glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+      glPixelStorei(GL_PACK_ALIGNMENT, 1);
+      glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+      char path[512];
+      std::snprintf(path, sizeof(path), "%s_%02d.ppm", base.c_str(), li);
+      FILE* f = fopen(path, "wb");
+      if (!f) {
+        fprintf(stderr, "cannot write %s\n", path);
+        continue;
+      }
+      fprintf(f, "P6\n%d %d\n255\n", WIDTH, HEIGHT);
+      for (int y = HEIGHT - 1; y >= 0; y--) {
+        for (int x = 0; x < WIDTH; x++) {
+          const uint8_t* p = &pixels[(static_cast<size_t>(y) * WIDTH + x) * 4];
+          fputc(p[0], f);
+          fputc(p[1], f);
+          fputc(p[2], f);
+        }
+      }
+      fclose(f);
+      printf("tour %02d %-24s at %.0f,%.0f alt %.0f -> %s\n", li, d.label, wx, wz, alt,
+             path);
+    }
+  }
   return 0;
 }

@@ -32,6 +32,10 @@ struct InputState {
   bool jump = false;       // one frame of jump request
   bool enterCar = false;   // one frame of "get in" request
   bool exitCar = false;    // one frame of "get out" request
+  // Camera: a drag adds yaw/pitch (radians this frame), a pinch adds zoom
+  // (+1 = zoom in by one full step, -1 = zoom out).
+  float lookX = 0.0f, lookY = 0.0f;
+  float zoom = 0.0f;
 };
 
 struct TrafficCar {
@@ -81,6 +85,12 @@ class Game {
   float camX = 0.0f, camY = 8.0f, camZ = 14.0f;
   float camYaw = 0.0f;
   float camFov = 1.02f;
+  // Free look: the driver can turn the view left and right, look up and down,
+  // and pull the camera closer or push it away.
+  float lookYaw = 0.0f;     // radians around the player
+  float camPitch = 0.0f;    // radians, + looks up
+  float camDist = 1.0f;     // 1.0 = normal chase distance
+  float lookIdle = 0.0f;    // seconds since the last look input
 
   // On foot: the player walks, runs and jumps. The car stays where it was
   // parked (carX/carZ/carHeading) until the player gets in again.

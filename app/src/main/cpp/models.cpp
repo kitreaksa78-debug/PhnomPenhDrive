@@ -686,6 +686,81 @@ void buildPedMesh(int variant, MeshData* out) {
   }
 }
 
+// ---------------------------------------------------------------- player ---
+void buildPlayerMesh(int style, MeshData* out) {
+  out->v.clear();
+  MB m{&out->v};
+  const bool white = style != 0;
+  const float H = 1.80f;
+  const float hipY = H * 0.50f;
+  const float shoulderY = H * 0.82f;
+  const float headH = H * 0.145f;
+  const float headR = headH * 0.50f;
+  const float tw = 0.160f;
+  const float td = 0.098f;
+  const float torsoR = (tw + td) * 0.62f;
+  const float legR = 0.062f;
+  const float legX = tw * 0.52f;
+  const float armR = 0.042f;
+  const float armL = (shoulderY - hipY) * 0.96f;
+  (void)white;
+
+  // Torso: chest slightly wider than the waist, a shoulder yoke on top.
+  m.tubeY(0, hipY, shoulderY, 0, torsoR * 0.94f, torsoR * 1.08f, 12, MAT_CLOTH);
+  m.tubeY(0, hipY - 0.05f, hipY + 0.06f, 0, torsoR * 1.00f, torsoR * 1.00f, 12,
+          MAT_PANTS);
+  m.tubeY(0, shoulderY - 0.04f, shoulderY + 0.05f, 0, torsoR * 1.10f, torsoR * 0.80f,
+          12, MAT_CLOTH);
+  // Collar: a thin ring in the shirt colour, darker than the chest.
+  m.tubeY(0, shoulderY + 0.02f, shoulderY + 0.07f, 0, torsoR * 0.44f, torsoR * 0.40f,
+          10, MAT_PANTS);
+  // Belt.
+  m.tubeY(0, hipY + 0.02f, hipY + 0.075f, 0, torsoR * 1.00f, torsoR * 1.00f, 12,
+          MAT_RUBBER);
+
+  // Legs in jeans, with a knee break and proper sneakers.
+  for (int s = -1; s <= 1; s += 2) {
+    const float piv[3] = {s * legX, hipY, 0.0f};
+    const float bone = s < 0 ? BONE_LEG_L : BONE_LEG_R;
+    m.tubeY(s * legX, hipY - 0.45f, hipY, 0, legR * 0.86f, legR * 1.04f, 9, MAT_PANTS,
+            bone, piv);
+    m.tubeY(s * legX, 0.10f, hipY - 0.45f, 0, legR * 0.80f, legR * 0.86f, 9, MAT_PANTS,
+            bone, piv);
+    m.box(s * legX, 0.050f, 0.040f, legR * 1.02f, 0.050f, legR * 2.4f, MAT_RUBBER, bone,
+          piv);
+    m.box(s * legX, 0.025f, 0.040f, legR * 1.06f, 0.020f, legR * 2.5f, MAT_CHROME, bone,
+          piv);
+  }
+  // Arms: short sleeves, so the forearm is skin.
+  for (int s = -1; s <= 1; s += 2) {
+    const float piv[3] = {s * (tw + armR * 0.75f), shoulderY - 0.02f, 0.0f};
+    const float bone = s < 0 ? BONE_ARM_L : BONE_ARM_R;
+    m.tubeY(s * (tw + armR * 0.75f), shoulderY - 0.20f, shoulderY + 0.02f, 0,
+            armR * 1.25f, armR * 1.15f, 9, MAT_CLOTH, bone, piv);
+    m.tubeY(s * (tw + armR * 0.75f), shoulderY - armL, shoulderY - 0.20f, 0, armR * 0.84f,
+            armR * 0.98f, 9, MAT_SKIN, bone, piv);
+    m.tubeY(s * (tw + armR * 0.75f), shoulderY - armL - 0.075f, shoulderY - armL, 0.012f,
+            armR * 0.96f, armR * 0.84f, 9, MAT_SKIN, bone, piv);
+  }
+
+  // Neck, head, short fringe and a clean side fade.
+  m.tubeY(0, shoulderY, shoulderY + 0.075f, 0, 0.048f, 0.044f, 9, MAT_SKIN);
+  const float headY = shoulderY + headH * 0.58f;
+  m.tubeY(0, headY - headH * 0.50f, headY + headH * 0.36f, 0.005f, headR * 0.86f,
+          headR * 0.94f, 12, MAT_SKIN);
+  m.tubeY(0, headY + headH * 0.24f, headY + headH * 0.56f, 0.005f, headR * 0.95f,
+          headR * 0.46f, 12, MAT_HAIR);
+  m.box(0, headY + headH * 0.30f, headR * 0.72f, headR * 0.78f, 0.016f, headR * 0.28f,
+        MAT_HAIR);
+  // Ears.
+  for (int s = -1; s <= 1; s += 2)
+    m.box(s * headR * 0.90f, headY + headH * 0.10f, 0.0f, 0.012f, 0.028f, 0.018f,
+          MAT_SKIN);
+  // Shoulder bag: a Khmer street look, and it reads at a distance.
+  m.box(tw * 0.95f, hipY + 0.16f, -0.02f, 0.055f, 0.11f, 0.075f, MAT_RUBBER);
+  m.box(0.02f, shoulderY - 0.10f, -td - 0.01f, tw * 0.72f, 0.014f, 0.012f, MAT_RUBBER);
+}
+
 // -------------------------------------------------------------- airliner ---
 void buildPlaneMesh(int variant, MeshData* out) {
   out->v.clear();

@@ -31,6 +31,8 @@ from PIL import Image
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC_DIR = os.path.join(ROOT, "assets_src", "cc0")
+# Second build-time source: Poly Haven street models (tools/fetch_polyhaven.py).
+PH_DIR = os.path.join(ROOT, "assets_src", "polyhaven")
 OUT_DIR = os.path.join(ROOT, "app", "src", "main", "assets", "models", "city")
 
 COMP = {5120: "b", 5121: "B", 5122: "h", 5123: "H", 5125: "I", 5126: "f"}
@@ -276,7 +278,7 @@ def material_maps(js, blob, material_index, tex_size):
 
 
 def cook(record, out_dir, tex_size):
-    src = os.path.join(SRC_DIR, record["file"])
+    src = os.path.join(record.get("dir") or SRC_DIR, record["file"])
     js, blob = parse_glb(src)
     got = collect(js, blob)
     if got is None:
@@ -351,14 +353,24 @@ def main():
     ap.add_argument("--out", default=OUT_DIR)
     args = ap.parse_args()
 
-    manifest_path = os.path.join(SRC_DIR, "manifest.json")
-    if not os.path.exists(manifest_path):
-        print("ERROR: %s missing; run tools/fetch_cc0_glb.py first" % manifest_path,
-              file=sys.stderr)
-        return 1
-    with open(manifest_path, "r", encoding="utf-8") as f:
-        src = json.load(f)
-    records = src.get("models") or []
+    # Both build-time sources: mint.gg buildings and Poly Haven street models.
+    records = []
+    for src_dir, tool in ((SRC_DIR, "tools/fetch_cc0_glb.py"),
+                          (PH_DIR, "tools/fetch_polyhaven.py")):
+        manifest_path = os.path.join(src_dir, "manifest.json")
+        if not os.path.exists(manifest_path):
+            if src_dir == SRC_DIR:
+                print("ERROR: %s missing; run %s first" % (manifest_path, tool),
+                      file=sys.stderr)
+                return 1
+            print("note: no Poly Haven models (%s); run %s to add them" %
+                  (manifest_path, tool))
+            continue
+        with open(manifest_path, "r", encoding="utf-8") as f:
+            src = json.load(f)
+        for rec in src.get("models") or []:
+            rec["dir"] = src_dir
+            records.append(rec)
     if not records:
         print("ERROR: the download manifest lists no model", file=sys.stderr)
         return 1
@@ -378,7 +390,12 @@ def main():
         else:
             # The size on the manifest lets the engine place a model without
             # loading its mesh: buildings and trees stream in near the camera.
-            lines.append("%s %s %.3f %.3f %.3f" % (name, kind, sx, sy, sz))
+            # The optional 6th field is the real height in metres, so a 6 m
+            # street lamp is not shrunk to the 1 m of a bin.
+            line = "%s %s %.3f %.3f %.3f" % (name, kind, sx, sy, sz)
+            if rec.get("targetH"):
+                line += " %.2f" % float(rec["targetH"])
+            lines.append(line)
     if not lines and not cars:
         print("ERROR: no model was cooked", file=sys.stderr)
         return 1

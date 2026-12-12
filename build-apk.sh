@@ -55,7 +55,9 @@ echo "[1/8] asset pipeline: CC0 GLB buildings, cars and motorbikes"
 # --offline reuses assets_src/cc0 when it is already there. If anything fails
 # the build keeps the cooked models that are committed in assets/models/city.
 if [ "${PP_SKIP_GLB:-0}" != "1" ] && command -v python3 >/dev/null 2>&1; then
-  python3 tools/fetch_cc0_glb.py --offline || true
+  # Download at build time; fall back to what is already on disk.
+  python3 tools/fetch_cc0_glb.py || python3 tools/fetch_cc0_glb.py --offline || true
+  python3 tools/fetch_polyhaven.py || python3 tools/fetch_polyhaven.py --offline || true
   python3 tools/build_glb_pack.py || echo "warning: GLB cook failed, keeping models/city as committed" >&2
 fi
 if [ ! -f app/src/main/assets/models/city/manifest.txt ]; then
@@ -100,6 +102,14 @@ source list of the last download.
 
 manifest.txt lists the buildings. cars.txt lists the real cars and motorbikes
 that drive in traffic and park along the kerb.
+
+Poly Haven street models
+------------------------
+The street lamps, hydrants, aircon units, utility boxes, planters, fences,
+trees and the two modular facades in assets/models/city/ come from Poly Haven
+(polyhaven.com) under CC0 1.0. tools/fetch_polyhaven.py downloads them from
+dl.polyhaven.org at build time and packs each one into a GLB;
+tools/build_glb_pack.py then cooks them for the phone.
 NOTE
 fi
 du -sh "$STAGE"
