@@ -3092,7 +3092,22 @@ void Renderer::planStreetFurniture(const MapData& map) {
     return static_cast<float>(seed & 0xFFFFFFu) / 16777216.0f;
   };
   const float kCell = 120.0f;
-  const size_t kMax = 40000;
+  // Budget of placement points, spread evenly over the WHOLE road network.
+  // The network is ~7,690 km; a fixed 40,000 cap only covered the first ~11%
+  // of roads, so most of the city had no trees. A step derived from the total
+  // length puts a tree or prop on every road, in every district.
+  const size_t kMax = 200000;
+  float totalLen = 0.0f;
+  for (const Road& rd : map.roads) {
+    if (rd.cls > ROAD_FOOT) continue;
+    for (uint32_t k = 0; k + 1 < rd.ptCount; k++) {
+      const RoadPt& a = map.roadPts[rd.firstPt + k];
+      const RoadPt& b = map.roadPts[rd.firstPt + k + 1];
+      const float l = std::hypot(b.x - a.x, b.z - a.z);
+      if (l >= 4.0f) totalLen += l;
+    }
+  }
+  const float step = std::max(6.0f, totalLen / static_cast<float>(kMax));
   auto push = [&](const ImportedInst& in) {
     const int idx = static_cast<int>(propInst_.size());
     propInst_.push_back(in);
@@ -3107,7 +3122,6 @@ void Renderer::planStreetFurniture(const MapData& map) {
     if (propInst_.size() >= kMax) break;
     if (rd.cls > ROAD_FOOT) continue;
     const float half = map.roadWidth(rd.cls) * 0.5f;
-    const float step = 21.0f;
     float carry = 0.0f;
     for (uint32_t k = 0; k + 1 < rd.ptCount && propInst_.size() < kMax; k++) {
       const RoadPt& a = map.roadPts[rd.firstPt + k];
