@@ -116,12 +116,46 @@ python3 tools/build_vehicles.py --src-dir /tmp/cars --out app/src/main/assets/te
 python3 tools/build_atlas.py --dir app/src/main/assets/tex
 ```
 
+## មើលផែនទី live ហើយគូសអគារ
+
+ហ្គេមអាន **ទិន្នន័យ OSM ផ្ទាល់**។ ដូច្នេះអ្វីដែលអ្នកគូសក្នុងផែនទី OSM
+អាចចូលមកក្នុងហ្គេមបានភ្លាមៗ។
+
+1. បើក **https://www.openstreetmap.org** ហើយចុច **Edit** (iD editor)។
+   នេះជាផែនទី live ពិត ដែលកែបានផ្ទាល់។
+2. បើកស្រទាប់រូបភាពផ្កាយរណប (Bing / Esri) ក្នុង iD ដើម្បីមើលដំបូលពិត
+   ហើយគូសបញ្ចកោណអគារ។ iD អនុញ្ញាតឱ្យគូសតាមរូបភាពនេះ។
+3. ដាក់ tag ឱ្យត្រូវ៖ `building=yes` (ឬ `apartments`, `shop`, `temple`),
+   `building:levels=4` (ចំនួនជាន់) ឬ `height=13`។ ហ្គេមអានតម្លៃទាំងនេះ។
+4. បន្ទាប់មកទាញទិន្នន័យ live ចូល project (គ្មាន pbf ៣០០ MB)៖
+
+```bash
+# តំបន់ទាំងមូលនៃហ្គេម (តាម colab-run.sh); យកតែតំបន់អ្នកគូសក៏បាន
+python3 tools/fetch_live_area.py \
+    --south 11.416 --west 104.776 --north 11.664 --east 105.044 \
+    --out /tmp/live.osm
+python3 tools/import_map.py --pbf /tmp/live.osm --min-area 20 \
+    --out app/src/main/assets/map.ppmap --preview preview/live.png
+bash build-apk.sh
+```
+
+`fetch_live_area.py` ទាញតាម tile តូចៗ ពី `api.openstreetmap.org/api/0.6/map`
+ដែលជាទិន្នន័យដូច iD editor កំពុងបង្ហាញ។ កំណត់តំបន់ដោយ
+`--south --west --north --east`។ ទាំងទីក្រុងយក ~៣០ request និង ~២–៣ នាទី។
+បើគ្រាន់តែគូសមួយផ្ទៃតូច ដាក់ bbox តូចជាងនេះ ហើយទាញលឿនជាង។
+
+**មិនអាចប្រើ Google Maps ឬ Google Earth បានទេ**៖ លក្ខខណ្ឌ Google
+ហាមការគូសតាមរូបភាព (trace), ការទាញ tile ច្រើន និងការប្រើក្នុងហ្គេម។
+ដូច្នេះផែនទីយោងត្រូវតែជា OSM + រូបភាពដែល iD អនុញ្ញាត។
+
 ## 3D mesh ពិត (មិនមែនប្រអប់រាបស្មើ)
 
 អគារនីមួយៗត្រូវបានសង់ជា **geometry ពិត** ក្នុង `buildChunk()`៖
 - ជាន់នីមួយៗមាន **cornice slab** ប៉ោងចេញ ២២ សង់ទីម៉ែត្រ (មានមុខ + ស្រទាប់កំពូល + ស្រទាប់ក្រោម)
 - **បង្អួចស្រុតចូល ១៨ សង់ទីម៉ែត្រ** (recess) → មានស្រមោលជម្រៅពិត
-- **parapet** ជុំវិញដំបូល + ដំបូលក្រាល (roof deck)
+- **ដំបូលជម្រាល** (hip roof) លើអគារទាប ≤ 13.5 ម៉ែត្រ៖ គែមហូរចេញ ០.៥៥ ម៉ែត្រ,
+  កំពូលដំបូលពិត, ពណ៌ ៥ បែប (ក្បឿងក្រហម, ក្បឿងខ្មៅ, ដែកច្រែះ, ដែកខៀវ, ដែកចាស់)
+- **parapet** ជុំវិញដំបូល + ដំបូលក្រាល (roof deck) សម្រាប់អគារខ្ពស់
 - **ធុងទឹក / ប្រអប់ម៉ាស៊ីនត្រជាក់** លើដំបូល (ឆ្នេរមេឃមិនរាបស្មើ)
 - ហាងមាន **awning** ប៉ោងចេញ ១.៨៥ ម៉ែត្រ ពីលើចិញ្ចើមផ្លូវ
 - វត្តមាន **ដំបូលមាស ៣ ជាន់ + កំពូល** ដែលរួមតូចឡើងៗ
