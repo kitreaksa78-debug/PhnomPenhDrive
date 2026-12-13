@@ -8,6 +8,7 @@
 #
 # Map data: (c) OpenStreetMap contributors, ODbL 1.0.
 set -euo pipefail
+trap 'echo "STOPPED: line $LINENO returned an error. Copy the lines above." >&2' ERR
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -40,9 +41,21 @@ test -s app/src/main/assets/models/city/manifest.txt
 
 # ------------------------------------------------------------ 4. Android SDK --
 echo "[4/6] Android SDK + NDK"
-apt-get -qq install -y openjdk-17-jdk-headless unzip zip >/dev/null
-export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+# Colab already has Java; only install it when javac is absent.
+if ! command -v javac >/dev/null 2>&1; then
+  echo "installing JDK"
+  ( apt-get -qq update && apt-get -qq install -y openjdk-17-jdk-headless ) >/dev/null 2>&1 \
+    || apt-get -qq install -y default-jdk-headless >/dev/null 2>&1 || true
+fi
+if ! command -v javac >/dev/null 2>&1; then
+  for jd in /usr/lib/jvm/*/bin; do
+    [ -x "$jd/javac" ] && export PATH="$jd:$PATH"
+  done
+fi
+command -v javac >/dev/null 2>&1 || { echo "ERROR: no javac. Report this line." >&2; exit 1; }
+export JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
 export PATH="$JAVA_HOME/bin:$PATH"
+echo "java: $JAVA_HOME"
 
 SDK=/content/android-sdk
 CLT="$SDK/cmdline-tools/latest/bin/sdkmanager"
@@ -57,9 +70,15 @@ if [ ! -x "$CLT" ]; then
 fi
 export ANDROID_SDK_ROOT="$SDK"
 export ANDROID_HOME="$SDK"
-yes | "$CLT" --sdk_root="$SDK" \
-  "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264" >/dev/null
+# `yes |` exits with SIGPIPE, so the pipe must not trip `set -o pipefail`.
+( yes | "$CLT" --sdk_root="$SDK" \
+    "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264" >/dev/null ) || true
+for need in "$SDK/platforms/android-34/android.jar" "$SDK/build-tools/34.0.0/aapt2" \
+            "$SDK/ndk/26.3.11579264/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++"; do
+  [ -e "$need" ] || { echo "ERROR: SDK part missing: $need" >&2; exit 1; }
+done
 export ANDROID_NDK_HOME="$SDK/ndk/26.3.11579264"
+echo "sdk: $SDK"
 
 # -------------------------------------------------------------------- 5. APK --
 echo "[5/6] Build APK"
