@@ -56,7 +56,7 @@ APK ស្រាប់៖ `PhnomPenhDrive.apk` (នៅ root នៃ project ន�
 - Android 7.0 (API 24) ឡើងទៅ
 - ត្រូវការ OpenGL ES 3.0
 - ABI៖ `arm64-v8a` និង `armeabi-v7a`
-- ទំហំ ~7 MB
+- ទំហំ ~៦៤៤ MB (v2.5, មានដើមឈើពី Sentinel-2); ទាញយកពី GitHub Releases
 
 ```bash
 adb install -r PhnomPenhDrive.apk
