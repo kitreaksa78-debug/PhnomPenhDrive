@@ -21,3 +21,6 @@ assets_src/polyhaven/*.src/
 assets_src/cc0/catalog.json
 __pycache__/
 *.pyc
+
+# Raw preview frames (PNG versions are kept)
+*.ppm

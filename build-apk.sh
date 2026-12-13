@@ -72,6 +72,9 @@ ls app/src/main/assets/models/city/*.ppmesh > /dev/null
 
  echo "[2/8] staging assets"
 cp app/src/main/assets/map.ppmap "$STAGE/"
+if [ -f app/src/main/assets/veg.bin ]; then
+  cp app/src/main/assets/veg.bin "$STAGE/"   # Sentinel-2 tree grid
+fi
 cp -r app/src/main/assets/models "$STAGE/"
 cp app/src/main/assets/tex/facade_atlas.pptex "$STAGE/tex/"
 cp app/src/main/assets/tex/tree.pptex "$STAGE/tex/"
