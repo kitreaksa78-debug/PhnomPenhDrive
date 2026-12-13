@@ -544,3 +544,22 @@ Pipeline នេះធ្វើការទាំងអស់ក្នុង Cola
 វាធ្វើដោយស្វ័យប្រវត្តិ៖ clone repo → ទាញ OSM → កាត់ភ្នំពេញ → ទាញ CC0 PBR →
 ដំឡើង Android SDK + NDK → build APK → បង្កើត ZIP → ទាញយក។
 ឯកសារនៅ `/content/out/PhnomPenhDrive.apk` និង `PhnomPenhDrive_game.zip`។
+
+## ដើមឈើពី Sentinel-2 (ឥតគិតថ្លៃ)
+
+ហ្គេមដាក់ដើមឈើតាមកន្លែងដែលមានរុក្ខជាតិពិត។ ទិន្នន័យមកពី
+**Sentinel-2** (Copernicus/ESA) ដែលឥតគិតថ្លៃ និងឥតកំណត់។
+
+```bash
+python3 -m pip install --break-system-packages rasterio
+python3 tools/fetch_sentinel.py --out app/src/main/assets/veg.bin \
+    --preview preview/veg_city.png
+```
+
+- វាទាញរូប B04 (ក្រហម) និង B08 (NIR) ពី Earth Search STAC។ គ្មាន key។
+- គណនា NDVI → សរសេរ `veg.bin` (ក្រឡា ២០ ម៉ែត្រ)។
+- Engine អាន `veg.bin` ហើយដាក់ដើមឈើលើក្រឡាដែលមានរុក្ខជាតិ។
+- វារំលងផ្លូវ និងអគារ។
+- បើគ្មាន `veg.bin` ហ្គេមនៅតែដើរ។ ដើមឈើនៅតាមផ្លូវតែប៉ុណ្ណោះ។
+
+ចំណាំ: ក្រឡា ២០ ម៉ែត្រ។ វាបង្ហាញតំបន់បៃតង មិនមែនដើមឈើម្តងមួយៗទេ។

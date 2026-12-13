@@ -79,3 +79,10 @@ sports car, minivan, tuk-tuk, two scooters and a motorcycle).
 The complete list of the last download is in assets_src/cc0/manifest.json.
 License: CC0 1.0 Universal (public domain), https://mint.gg/free-3d-models
 Map data (c) OpenStreetMap contributors, ODbL 1.0.
+
+Vegetation grid (assets/veg.bin)
+--------------------------------
+Tree positions come from Sentinel-2 L2A imagery: Copernicus Sentinel data,
+processed by ESA. Free and open under the Copernicus data policy.
+Tiles are read from the AWS Open Data registry (sentinel-cogs) through the
+Earth Search STAC API. Built by tools/fetch_sentinel.py.

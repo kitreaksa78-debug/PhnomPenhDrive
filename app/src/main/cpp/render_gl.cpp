@@ -1097,6 +1097,35 @@ bool Renderer::init(const AssetLoader& loader) {
     palmTex_ = treeTex_;
   }
   bytes.clear();
+
+  // Sentinel-2 vegetation grid (tools/fetch_sentinel.py). Optional: without it
+  // the city keeps only the trees that line the roads.
+  if (loader("veg.bin", bytes) && bytes.size() > 56) {
+    const uint8_t* h = bytes.data();
+    uint32_t ver = 0, nx = 0, nz = 0;
+    std::memcpy(&ver, h + 8, 4);
+    std::memcpy(&nx, h + 12, 4);
+    std::memcpy(&nz, h + 16, 4);
+    float x0 = 0, z0 = 0, z1 = 0, cell = 20.0f;
+    std::memcpy(&x0, h + 36, 4);
+    std::memcpy(&z0, h + 44, 4);
+    std::memcpy(&z1, h + 48, 4);
+    std::memcpy(&cell, h + 52, 4);
+    const uint64_t cells = static_cast<uint64_t>(nx) * nz;
+    if (std::memcmp(h, "PPVEG001", 8) == 0 && ver == 1 && nx > 0 && nz > 0 &&
+        nx < 20000 && nz < 20000 && bytes.size() >= 56 + cells && cell > 0.5f) {
+      veg_.assign(h + 56, h + 56 + static_cast<size_t>(cells));
+      vegX0_ = x0;
+      vegZ0_ = z0;
+      vegCell_ = cell;
+      vegNX_ = static_cast<int>(nx);
+      vegNZ_ = static_cast<int>(nz);
+      vegLoaded_ = true;
+      std::printf("veg grid %ux%u cells, %.0f m\n", nx, nz, cell);
+      (void)z1;
+    }
+  }
+  bytes.clear();
   // PBR maps for the 3D actors: albedo detail, normal map, AO/rough/metal.
   if (!loader("tex/pbr_albedo.pptex", bytes)) { error_ = "missing pbr albedo"; return false; }
   if (!loadTexture(bytes, &pbrAlb_)) return false;
@@ -2239,10 +2268,44 @@ void Renderer::buildTreeList(const MapData& map) {
         if (onPavement(x, z)) { side = -side; continue; }
         trees_.push_back({x, z, treeH, palm});
         side = -side;
-        if (trees_.size() > 60000) return;
+        if (trees_.size() >= 40000) break;   // keep room for the satellite trees
       }
     }
   }
+
+  // Trees the satellite sees. Every 20 m cell of the Sentinel-2 grid holds a
+  // NDVI value; a high value means plants, so a tree goes there. This puts
+  // trees in parks, temple yards and gardens, not only along the avenues.
+  if (vegLoaded_ && !veg_.empty()) {
+    auto insideBuilding = [&](float x, float z) {
+      bool hit = false;
+      map.grid.query(x, z, 8.0f, [&](uint32_t bi) {
+        if (hit || bi >= map.buildings.size()) return;
+        const Building& b = map.buildings[bi];
+        if (pointInPolygon(map.buildPts, b.firstPt, b.ptCount, x, z)) hit = true;
+      });
+      return hit;
+    };
+    for (int cz = 0; cz < vegNZ_; cz++) {
+      for (int cx = 0; cx < vegNX_; cx++) {
+        const uint8_t v = veg_[static_cast<size_t>(cz) * vegNX_ + cx];
+        if (v < 150) continue;   // roofs, roads and bare soil
+        const float p = (v - 150) / 105.0f * 0.45f;
+        if (rnd() > p) continue;
+        const float x = vegX0_ + (cx + 0.15f + rnd() * 0.7f) * vegCell_;
+        const float z = vegZ0_ + (cz + 0.15f + rnd() * 0.7f) * vegCell_;
+        if (onPavement(x, z)) continue;
+        if (insideBuilding(x, z)) continue;
+        const bool palm = rnd() < 0.22f;
+        const float treeH = palm ? 8.5f + rnd() * 5.0f : 5.5f + rnd() * 4.5f;
+        trees_.push_back({x, z, treeH, palm});
+        if (trees_.size() >= 90000) break;
+      }
+    }
+  }
+
+  std::printf("trees: %zu (satellite grid: %s)\n", trees_.size(),
+              vegLoaded_ ? "yes" : "no");
 }
 
 void Renderer::buildTreeVertices(const Game& game) {

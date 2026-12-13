@@ -257,6 +257,12 @@ class Renderer {
   std::vector<uint8_t> roadMask_;
   float maskX_ = 0.0f, maskZ_ = 0.0f;
   int maskNX_ = 0, maskNZ_ = 0;
+  // Sentinel-2 vegetation grid (tools/fetch_sentinel.py), one byte per cell.
+  // Empty when assets/veg.bin is missing: only road-side trees are drawn then.
+  std::vector<uint8_t> veg_;
+  float vegX0_ = 0.0f, vegZ0_ = 0.0f, vegCell_ = 20.0f;
+  int vegNX_ = 0, vegNZ_ = 0;
+  bool vegLoaded_ = false;
 
   // uniforms (locations cached at init)
   int uTexMvp_ = -1, uTexTex_ = -1, uTexCam_ = -1, uTexFog_ = -1, uTexFogColor_ = -1,

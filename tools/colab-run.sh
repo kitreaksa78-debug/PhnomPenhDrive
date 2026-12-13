@@ -17,7 +17,8 @@ echo "project: $ROOT"
 # ---------------------------------------------------------------- 1. python --
 echo "[1/6] Python tools"
 python3 -m pip -q install --upgrade pip || true
-python3 -m pip -q install osmium pillow numpy
+python3 -m pip -q install osmium pillow numpy rasterio
+
 
 # ------------------------------------------------------------------- 2. OSM --
 echo "[2/6] OpenStreetMap extract -> map.ppmap"
@@ -45,6 +46,13 @@ else
     --south 11.416 --west 104.776 --north 11.664 --east 105.044 \
     --min-area 20
 fi
+
+# Trees from Sentinel-2: the engine scatters them where the satellite sees
+# plants, so parks and gardens get trees like the real city. Optional: the
+# build continues without veg.bin.
+echo "[2b/6] Sentinel-2 vegetation grid -> veg.bin"
+python3 tools/fetch_sentinel.py --out app/src/main/assets/veg.bin \
+  || echo "warning: Sentinel-2 fetch failed, trees stay on the roads only" >&2
 
 # ---------------------------------------------------------------- 3. models --
 echo "[3/6] CC0 PBR models (mint.gg + Poly Haven)"
