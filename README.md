@@ -482,3 +482,19 @@ GLB ជា CC0 ជិតបំផុតតាមប្រភេទ — មិន
 facade អគារ apartment និង factory។ `tools/fetch_polyhaven.py` download ពី
 dl.polyhaven.org ពេល build ហើយ pack ជា GLB; `tools/build_glb_pack.py` cook ជា
 .ppmesh/.pptex។ targetH (កម្ពស់ពិត) ត្រូវបានប្រើសម្រាប់ prop នីមួយៗ។
+
+## Google Colab: OSM → PBR → Blender Bake → APK
+
+Notebook: `colab/PhnomPenhDrive_Pipeline.ipynb`
+
+Pipeline នេះធ្វើការទាំងអស់ក្នុង Colab (CPU គឺគ្រប់គ្រាន់)៖
+
+1. ទាញ **OpenStreetMap** (`cambodia-latest.osm.pbf`) → កាត់ភ្នំពេញ → `assets/map.ppmap`
+   (ផ្លូវ, អគារ, ស្ពាន, ទឹក)។
+2. ទាញ **CC0 PBR** ពី mint.gg និង Poly Haven (ឥដ្ឋ, បេតុង, កញ្ចក់, កៅស៊ូ)។
+3. (ស្រេចចិត្ត) **Blender Bake** AO ចូល texture ដោយ `tools/blender_bake.py`។
+4. ដំឡើង Android SDK + NDK ក្នុង Colab → `build-apk.sh` → `PhnomPenhDrive.apk`។
+5. បង្កើត ZIP (source) និង APK សម្រាប់ទាញយក។
+
+ចំណាំ: មិនប្រើ Google Maps tile ទេ ព្រោះ Google ToS ហាមទាញ tile ធ្វើ game map។
+ផែនទីមកពី OSM (ODbL 1.0) ដែលជាផ្លូវត្រឹមត្រូវ។
