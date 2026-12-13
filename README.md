@@ -555,6 +555,11 @@ Pipeline នេះធ្វើការទាំងអស់ក្នុង Cola
 
 វាទាញ OSM ម៉ាឡេស៊ី (Geofabrik) → លើកអគារជា 3D តាមកម្ពស់ពិត → សរសេរ
 `/content/out/malaysia_3d.glb` → ទាញយកចូលកុំព្យូទ័រ។ តំបន់លំនាំដើមគឺ កូឡាឡាំពួរ។
+
+ពេលចប់ វាបើក web viewer តូចមួយ ហើយបង្ហាញ link ។ ចុច link នោះ
+ដើម្បីមើល model 3D ក្នុង browser និងចុច "Download GLB" យកឯកសារ។
+មិនត្រូវការ account, API key ឬការបង់ប្រាក់ទេ។ គ្មាន limit ពី script។
+ចង់ប្តូរ port ដាក់ `PP_PORT=8080`; ចង់បិទ viewer ដាក់ `PP_NO_SERVE=1`។
 ប្តូរតំបន់ដោយ `PP_PLACE=penang|johor|malaysia` ឬ `PP_BBOX="south,west,north,east"`។
 
 ឯកសារ GLB បើកបានក្នុង Blender, Windows 3D Viewer, ឬ website ណាមួយដែលអាន glTF 2.0។
