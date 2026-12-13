@@ -22,6 +22,7 @@ struct Layout {
   float carX = 0.0f, carY = 0.0f, carR = 0.0f;
   float jumpX = 0.0f, jumpY = 0.0f, jumpR = 0.0f;
   float runX = 0.0f, runY = 0.0f, runR = 0.0f;
+  float punchX = 0.0f, punchY = 0.0f, punchR = 0.0f;
 
   // Driving: gas, brake, get out.
   float gasX = 0.0f, gasY = 0.0f, gasR = 0.0f;
@@ -60,6 +61,10 @@ inline Layout makeLayout(float w, float h) {
   l.runX = l.ax - 0.66f;
   l.runY = -0.70f;
   l.runR = 0.130f;
+
+  l.punchX = l.ax - 0.74f;
+  l.punchY = -0.34f;
+  l.punchR = 0.125f;
 
   l.gasX = l.ax - 0.30f;
   l.gasY = -0.55f;

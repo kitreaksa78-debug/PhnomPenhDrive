@@ -32,6 +32,7 @@ struct InputState {
   bool jump = false;       // one frame of jump request
   bool enterCar = false;   // one frame of "get in" request
   bool exitCar = false;    // one frame of "get out" request
+  bool punch = false;      // one frame of "punch" request (on foot)
   // Camera: a drag adds yaw/pitch (radians this frame), a pinch adds zoom
   // (+1 = zoom in by one full step, -1 = zoom out).
   float lookX = 0.0f, lookY = 0.0f;
@@ -108,6 +109,9 @@ class Game {
   float timeOfDay = 16.4f;   // hours, advances as the game runs
   float distanceDriven = 0.0f;
   float fuel = 0.82f;            // 0..1, drains while driving
+  float health = 1.0f;           // 0..1, GTA-style bar; hard hits take it
+  float armor = 1.0f;            // 0..1, takes the damage before health
+  float punchTimer = 0.0f;       // seconds left in a punch
   std::vector<TrafficCar> traffic;
   std::vector<Pedestrian> peds;
   std::vector<Plane> planes;

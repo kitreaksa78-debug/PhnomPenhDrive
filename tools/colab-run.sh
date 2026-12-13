@@ -94,6 +94,16 @@ cp build/PhnomPenhDrive.apk "$OUT/PhnomPenhDrive.apk"
     -x "PhnomPenhDrive/assets_src/*" "PhnomPenhDrive/build/*" "PhnomPenhDrive/.git/*" )
 ls -lh "$OUT"
 
+# A public link, so the phone can download the APK without a Google login.
+echo "uploading the APK so you get a link (about 600 MB)..."
+LINK=$(curl -sS -m 2400 -F "reqtype=fileupload" -F "time=72h" \
+  -F "fileToUpload=@$OUT/PhnomPenhDrive.apk" \
+  https://litterbox.catbox.moe/resources/internals/api.php 2>/dev/null || true)
+case "$LINK" in
+  https://*) echo "APK LINK (works 72 hours): $LINK" ;;
+  *) echo "no public link this time. Open the Files panel on the left and download: $OUT" ;;
+esac
+
 python3 - <<'PY' || true
 try:
     from google.colab import files

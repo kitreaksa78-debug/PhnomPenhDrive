@@ -113,11 +113,11 @@ struct AppState {
   float steer = 0.0f;
   bool gas = false, brake = false;
   float moveX = 0.0f, moveZ = 0.0f;
-  bool runHeld = false, jumpHeld = false, enterHeld = false;
+  bool runHeld = false, jumpHeld = false, enterHeld = false, punchHeld = false;
   // Camera drag and pinch, collected per frame.
   float lookX = 0.0f, lookY = 0.0f, zoom = 0.0f;
   // One-frame requests, cleared after the next update.
-  bool enterCar = false, exitCar = false, jumpPressed = false;
+  bool enterCar = false, exitCar = false, jumpPressed = false, punchPressed = false;
   // PLACE button: jump the car to the next real Phnom Penh site.
   bool tourNext = false;
   int tourIndex = -1;
@@ -327,22 +327,25 @@ void zeroControls() {
   g.steer = 0.0f;
   g.gas = g.brake = false;
   g.moveX = g.moveZ = 0.0f;
-  g.runHeld = g.jumpHeld = g.enterHeld = false;
+  g.runHeld = g.jumpHeld = g.enterHeld = g.punchHeld = false;
+  g.punchPressed = false;
 }
 
 // Buttons that stay pressed while the finger stays on them.
 void refreshHolds() {
-  bool car = false, second = false, third = false;
+  bool car = false, second = false, third = false, fist = false;
   for (const TouchSlot& t : gTouch) {
     if (t.id < 0 || t.role != TR_BTN) continue;
     if (t.btn == 0) car = true;
     else if (t.btn == 1) second = true;
     else if (t.btn == 2) third = true;
+    else if (t.btn == 3) fist = true;
   }
   g.enterHeld = car;
   if (g.game.onFoot) {
     g.jumpHeld = second;
     g.runHeld = third;
+    g.punchHeld = fist;
     g.gas = false;
     g.brake = false;
   } else {
@@ -444,6 +447,7 @@ int32_t handleInput(android_app* app, AInputEvent* event) {
       if (pp::hud::hitCircle(x, y, L.px(L.carX), L.py(L.carY), L.ps(L.carR) * pad)) btn = 0;
       else if (pp::hud::hitCircle(x, y, L.px(L.jumpX), L.py(L.jumpY), L.ps(L.jumpR) * pad)) btn = 1;
       else if (pp::hud::hitCircle(x, y, L.px(L.runX), L.py(L.runY), L.ps(L.runR) * pad)) btn = 2;
+      else if (pp::hud::hitCircle(x, y, L.px(L.punchX), L.py(L.punchY), L.ps(L.punchR) * pad)) btn = 3;
     } else {
       if (pp::hud::hitCircle(x, y, L.px(L.exitX), L.py(L.exitY), L.ps(L.exitR) * pad)) btn = 0;
       else if (pp::hud::hitCircle(x, y, L.px(L.gasX), L.py(L.gasY), L.ps(L.gasR) * pad)) btn = 1;
@@ -457,6 +461,8 @@ int32_t handleInput(android_app* app, AInputEvent* event) {
         else g.exitCar = true;
       } else if (onFoot && btn == 1) {
         g.jumpPressed = true;
+      } else if (onFoot && btn == 3) {
+        g.punchPressed = true;
       }
       refreshHolds();
       return 1;
@@ -624,6 +630,7 @@ void android_main(android_app* app) {
     in.moveZ = mapOpen ? 0.0f : g.moveZ;
     in.run = !mapOpen && g.runHeld;
     in.jump = !mapOpen && g.jumpPressed;
+    in.punch = !mapOpen && g.game.onFoot && g.punchPressed;
     in.enterCar = !mapOpen && g.game.onFoot && g.enterCar;
     in.exitCar = !mapOpen && !g.game.onFoot && g.exitCar;
     in.lookX = mapOpen ? 0.0f : g.lookX;
@@ -653,6 +660,7 @@ void android_main(android_app* app) {
     g.enterCar = false;
     g.exitCar = false;
     g.jumpPressed = false;
+    g.punchPressed = false;
     g.lookX = 0.0f;
     g.lookY = 0.0f;
     g.zoom = 0.0f;
@@ -670,6 +678,9 @@ void android_main(android_app* app) {
     g.hud.enterHeld = g.enterHeld;
     g.hud.jumpHeld = g.jumpHeld;
     g.hud.runHeld = g.runHeld;
+    g.hud.punchHeld = g.punchHeld;
+    g.hud.health = g.game.health;
+    g.hud.armor = g.game.armor;
 
     g.renderer.draw(g.game, g.hud, static_cast<float>(now - g.startTime));
     if (g.frameCount < 3) {

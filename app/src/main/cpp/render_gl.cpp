@@ -4134,6 +4134,22 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
     return;
   }
 
+  // ---------------- health + armor bars (GTA style, top right) ----------
+  auto vitalBars = [&]() {
+    const float bw = 0.300f, bh = 0.026f;
+    const float bx = ax - 0.075f - bw;
+    const float by = 0.660f;
+    const float hp = clampf(hud.health, 0.0f, 1.0f);
+    const float ar = clampf(hud.armor, 0.0f, 1.0f);
+    quad(bx - 0.012f, by - 0.012f, bw + 0.024f, 0.098f, 0.02f, 0.03f, 0.04f, 0.62f);
+    // Armor on top, health under it, like the bar under the wanted stars.
+    quad(bx, by + 0.050f, bw, bh, 0.08f, 0.09f, 0.11f, 0.85f);
+    quad(bx, by + 0.050f, bw * ar, bh, 0.42f, 0.66f, 0.96f, 0.96f);
+    quad(bx, by, bw, bh, 0.08f, 0.09f, 0.11f, 0.85f);
+    quad(bx, by, bw * hp, bh, hp < 0.30f ? 0.97f : 0.84f, hp < 0.30f ? 0.18f : 0.20f,
+         0.16f, 0.98f);
+  };
+
   if (hud.onFoot) {
     // ---------------- walk stick (bottom left) ----------------
     const float wx0 = -ax + 0.30f, wy0 = 0.06f, wr0 = 0.185f;
@@ -4190,6 +4206,23 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
     quad(rx3 + rr3 * 0.02f, ry3 - rr3 * 0.42f, rr3 * 0.34f, rr3 * 0.10f, 1, 1, 1, 0.92f);
     text("SPRINT", rx3 - textWidth("SPRINT", 0.0058f) * 0.5f, ry3 - rr3 - 0.034f, 0.0058f,
          0.96f, 0.97f, 0.98f, 0.95f);
+
+    // ---------------- PUNCH (fist, like GTA) ----------------
+    const float fx4 = ax - 0.74f, fy4 = -0.34f, fr4 = 0.125f;
+    disc(fx4, fy4, fr4, hud.punchHeld ? 0.40f : 0.14f, hud.punchHeld ? 0.20f : 0.17f,
+         hud.punchHeld ? 0.14f : 0.20f, 0.82f, 24);
+    arc(fx4, fy4, fr4 * 0.86f, fr4, 0.0f, 6.2831853f, hud.punchHeld ? 1.0f : 0.90f,
+        hud.punchHeld ? 0.86f : 0.78f, hud.punchHeld ? 0.42f : 0.34f, 0.95f);
+    // Palm, four knuckles and a thumb.
+    quad(fx4 - fr4 * 0.40f, fy4 - fr4 * 0.32f, fr4 * 0.80f, fr4 * 0.46f, 1, 1, 1, 0.92f);
+    for (int k = 0; k < 4; k++) {
+      quad(fx4 - fr4 * 0.40f + k * fr4 * 0.21f, fy4 + fr4 * 0.10f, fr4 * 0.17f,
+           fr4 * 0.24f, 1, 1, 1, 0.92f);
+    }
+    quad(fx4 - fr4 * 0.54f, fy4 - fr4 * 0.14f, fr4 * 0.16f, fr4 * 0.26f, 1, 1, 1, 0.92f);
+    text("PUNCH", fx4 - textWidth("PUNCH", 0.0058f) * 0.5f, fy4 - fr4 - 0.034f, 0.0058f,
+         0.96f, 0.97f, 0.98f, 0.95f);
+    vitalBars();
 
     if (hud.swimming) {
       text("SWIMMING", -textWidth("SWIMMING", 0.0080f) * 0.5f, 0.60f, 0.0080f, 0.62f, 0.86f,
@@ -4433,13 +4466,14 @@ void Renderer::buildHud(const Game& game, const HudState& hud) {
   }
   {
     // Wanted stars: three lit, two dark (GTA style).
-    const float sxp = ax - 0.075f - 4 * 0.062f, syp = 0.735f, srad = 0.028f;
+    const float sxp = ax - 0.075f - 4 * 0.062f, syp = 0.748f, srad = 0.026f;
     for (int i = 0; i < 5; i++) {
       const bool lit = i < 3;
       star(sxp + i * 0.062f, syp, srad, lit ? 1.0f : 0.16f, lit ? 0.84f : 0.17f,
            lit ? 0.16f : 0.19f, 0.96f);
     }
   }
+  vitalBars();
 }
 
 void Renderer::draw(const Game& game, const HudState& hud, float timeSeconds) {

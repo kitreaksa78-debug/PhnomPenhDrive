@@ -35,6 +35,9 @@ struct HudState {
   bool enterHeld = false;
   bool jumpHeld = false;
   bool runHeld = false;
+  bool punchHeld = false;
+  float health = 1.0f;   // 0..1, GTA-style bar, top right
+  float armor = 1.0f;    // 0..1, drawn under the health bar
   float moveX = 0.0f, moveZ = 0.0f;
 };
 

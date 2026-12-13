@@ -566,6 +566,15 @@ void Game::collidePlayer() {
     }
   }
   if (hit) {
+    // A hard scrape hurts. Armor takes the damage first, then health.
+    const float impact = std::fabs(speed);
+    if (impact > 7.0f) {
+      float dmg = (impact - 7.0f) * 0.010f;
+      const float taken = std::min(dmg, armor);
+      armor -= taken;
+      dmg -= taken;
+      health = clampf(health - dmg, 0.02f, 1.0f);
+    }
     // Scraping a wall slows the car but keeps it mobile, so it can steer away
     // instead of being wedged in place.
     const float cap = 6.0f;
@@ -635,6 +644,30 @@ void Game::updateOnFoot(float dt, const InputState& in) {
   if (jumpY <= 0.0f) {
     jumpY = 0.0f;
     jumpV = 0.0f;
+  }
+
+  // Punch: the person in front of the player is pushed away.
+  if (punchTimer > 0.0f) punchTimer -= dt;
+  if (in.punch && punchTimer <= 0.0f) {
+    punchTimer = 0.55f;
+    const float fx2 = std::sin(heading), fz2 = std::cos(heading);
+    for (Pedestrian& p : peds) {
+      const float dx2 = p.x - px, dz2 = p.z - pz;
+      const float d2 = dx2 * dx2 + dz2 * dz2;
+      if (d2 > 2.4f * 2.4f || d2 < 1e-4f) continue;
+      if (dx2 * fx2 + dz2 * fz2 < 0.15f) continue;   // only in front
+      const float dd = std::sqrt(d2);
+      p.x += dx2 / dd * 1.5f;
+      p.z += dz2 / dd * 1.5f;
+      p.heading = std::atan2(dx2, dz2);
+    }
+    // A fist on sheet metal costs a little health.
+    for (TrafficCar& c : traffic) {
+      const float dx2 = c.x - px, dz2 = c.z - pz;
+      if (dx2 * dx2 + dz2 * dz2 > 2.2f * 2.2f) continue;
+      health = clampf(health - 0.01f, 0.02f, 1.0f);
+      break;
+    }
   }
 
   // Keep the player inside the mapped city.
