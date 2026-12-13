@@ -18,6 +18,7 @@
 #   PP_PORT=8000              # viewer port
 #   PP_TEXTURE=1              # bake a texture atlas instead of vertex colours
 #   PP_MC_RES=256             # mesh detail (lower = faster, rougher)
+#   PP_NO_RMBG=1              # photo already has a plain background
 #   PP_NO_SERVE=1             # no viewer, download only
 set -eu
 
@@ -43,8 +44,23 @@ else
 fi
 python3 -m pip -q install --upgrade pip || true
 python3 -m pip -q install omegaconf einops trimesh "imageio[ffmpeg]" \
-  rembg onnxruntime huggingface_hub xatlas ninja
-python3 -m pip -q install "git+https://github.com/tatsy/torchmcubes.git"
+  rembg onnxruntime huggingface_hub xatlas ninja scikit-image moderngl \
+  scikit-build-core pybind11 cmake || true
+# TripoSR weights are saved with transformers 4.35 layer names; newer
+# versions rename the vision layers and the weights will not load.
+python3 -m pip -q install "transformers==4.35.0" \
+  || python3 -m pip -q install transformers || true
+# torchmcubes must see the installed torch, so build it without isolation.
+python3 -m pip -q install --no-build-isolation \
+  "git+https://github.com/tatsy/torchmcubes.git" \
+  || echo "torchmcubes did not build, the slow fallback will be used"
+if ! python3 -c "import torchmcubes" >/dev/null 2>&1; then
+  mkdir -p "$OUT/mcfb"
+  cp "$DST/tools/torchmcubes_fallback.py" "$OUT/mcfb/torchmcubes.py"
+  PYTHONPATH="$OUT/mcfb${PYTHONPATH:+:$PYTHONPATH}"
+  export PYTHONPATH
+  echo "using the slow scikit-image marching cubes"
+fi
 
 echo "[3/5] model weights (free download, about 1.7 GB the first time)"
 python3 - <<'PY' || true
@@ -64,9 +80,17 @@ done < "$IMG_LIST"
 [ "$#" -gt 0 ] || { echo "no photo, stop" >&2; exit 1; }
 
 echo "[5/5] photo -> 3D, this takes 1-3 minutes on a GPU"
+i=0
+while [ "$i" -lt "$#" ]; do
+  mkdir -p "$OUT/tsr/$i"
+  i=$((i + 1))
+done
 EXTRA=""
 if [ "${PP_TEXTURE:-0}" = "1" ]; then
   EXTRA="--bake-texture"
+fi
+if [ "${PP_NO_RMBG:-0}" = "1" ]; then
+  EXTRA="$EXTRA --no-remove-bg"
 fi
 ( cd "$TSR" && python3 run.py "$@" \
     --output-dir "$OUT/tsr" \

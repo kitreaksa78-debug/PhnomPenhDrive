@@ -593,6 +593,10 @@ python3 tools/osm_to_glb.py --pbf /content/malaysia-latest.osm.pbf \
 
 គ្មាន account, គ្មាន API key, គ្មានការបង់ប្រាក់។ គ្មាន limit ពី script។
 
+គន្លឹះ៖ ប្រើរូបដែលមានវត្ថុតែមួយ និង background សាមញ្ញ។ បើ GPU ទំនេរ
+script ប្រើ CPU ដែលយូរជាង (ប្រហែល ១០ នាទី)។ បើរូបមាន background ស្អាតរួច
+ហើយ ដាក់ `PP_NO_RMBG=1` ដើម្បីរហ័ស។
+
 ```bash
 !PP_IMAGES=3 curl -fsSL https://raw.githubusercontent.com/kitreaksa78-debug/PhnomPenhDrive/main/tools/colab-image3d.sh | sh
 !PP_IMAGE=/content/a.jpg curl -fsSL https://raw.githubusercontent.com/kitreaksa78-debug/PhnomPenhDrive/main/tools/colab-image3d.sh | sh
