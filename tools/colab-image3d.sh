@@ -1,0 +1,115 @@
+#!/bin/sh
+# One-line Colab job: photo -> 3D model -> .glb + web viewer link.
+#
+# In a Google Colab cell run:
+#
+#   !curl -fsSL https://raw.githubusercontent.com/kitreaksa78-debug/PhnomPenhDrive/main/tools/colab-image3d.sh | sh
+#
+# The cell asks you to upload a photo, then makes a 3D model from it with
+# TripoSR (free, open source, runs on the free Colab GPU), saves
+# /content/out/photo_3d.glb, opens a viewer page and prints a clickable link.
+#
+# Free and with no limit: the TripoSR model is free to download and use
+# (MIT licence), the packages are free, there is no account and no API key.
+#
+# Knobs (optional):
+#   PP_IMAGE=/content/a.jpg   # use this photo, skip the upload box
+#   PP_IMAGES=2               # number of upload boxes
+#   PP_PORT=8000              # viewer port
+#   PP_TEXTURE=1              # bake a texture atlas instead of vertex colours
+#   PP_MC_RES=256             # mesh detail (lower = faster, rougher)
+#   PP_NO_SERVE=1             # no viewer, download only
+set -eu
+
+REPO="${PP_REPO:-https://github.com/kitreaksa78-debug/PhnomPenhDrive.git}"
+DST="${PP_DIR:-/content/PhnomPenhDrive}"
+TSR="${PP_TSR_DIR:-/content/TripoSR}"
+OUT="${PP_OUT:-/content/out}"
+PORT="${PP_PORT:-8000}"
+GLB="$OUT/photo_3d.glb"
+
+echo "[1/5] project"
+if [ -d "$DST/.git" ]; then
+  git -C "$DST" pull --ff-only || true
+else
+  git clone --depth 1 "$REPO" "$DST"
+fi
+
+echo "[2/5] TripoSR code and python packages"
+if [ -d "$TSR/.git" ]; then
+  git -C "$TSR" pull --ff-only || true
+else
+  git clone --depth 1 https://github.com/VAST-AI-Research/TripoSR.git "$TSR"
+fi
+python3 -m pip -q install --upgrade pip || true
+python3 -m pip -q install omegaconf einops trimesh "imageio[ffmpeg]" \
+  rembg onnxruntime huggingface_hub xatlas ninja
+python3 -m pip -q install "git+https://github.com/tatsy/torchmcubes.git"
+
+echo "[3/5] model weights (free download, about 1.7 GB the first time)"
+python3 - <<'PY' || true
+from huggingface_hub import snapshot_download
+snapshot_download("stabilityai/TripoSR")
+print("weights ready")
+PY
+
+echo "[4/5] your photo"
+mkdir -p "$OUT"
+IMG_LIST="$OUT/photos.txt"
+python3 "$DST/tools/colab_pick_image.py" "$IMG_LIST"
+set --
+while IFS= read -r line; do
+  [ -n "$line" ] && set -- "$@" "$line"
+done < "$IMG_LIST"
+[ "$#" -gt 0 ] || { echo "no photo, stop" >&2; exit 1; }
+
+echo "[5/5] photo -> 3D, this takes 1-3 minutes on a GPU"
+EXTRA=""
+if [ "${PP_TEXTURE:-0}" = "1" ]; then
+  EXTRA="--bake-texture"
+fi
+( cd "$TSR" && python3 run.py "$@" \
+    --output-dir "$OUT/tsr" \
+    --model-save-format glb \
+    --mc-resolution "${PP_MC_RES:-256}" \
+    --device "${PP_DEVICE:-cuda:0}" $EXTRA )
+
+cp "$OUT/tsr/0/mesh.glb" "$GLB"
+ls -lh "$GLB"
+
+if [ -f "$DST/tools/glb_viewer.html" ]; then
+  cp "$DST/tools/glb_viewer.html" "$OUT/index.html"
+  cp "$GLB" "$OUT/model.glb"
+  if [ "${PP_NO_SERVE:-0}" != "1" ]; then
+    if ! curl -fsS "http://127.0.0.1:$PORT/" >/dev/null 2>&1; then
+      ( cd "$OUT" && setsid python3 -m http.server "$PORT" --bind 127.0.0.1 \
+          >/dev/null 2>&1 & ) || true
+    fi
+    sleep 2
+  fi
+  PP_PORT="$PORT" python3 - <<'PY' || true
+import os
+port = int(os.environ["PP_PORT"])
+try:
+    from google.colab import output
+    url = output.eval_js("google.colab.kernel.proxyPort(%d)" % port)
+except Exception:
+    url = "http://localhost:%d/" % port
+print("")
+print("CLICK HERE TO SEE THE 3D MODEL:", url)
+print("")
+PY
+else
+  echo "viewer page not in the repo yet, skip the web viewer"
+fi
+
+PP_GLB="$GLB" python3 - <<'PY' || true
+import os
+try:
+    from google.colab import files
+    files.download(os.environ["PP_GLB"])
+except Exception as exc:
+    print("auto-download did not work, use the Files panel on the left:", exc)
+PY
+
+echo "done: $GLB"

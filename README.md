@@ -574,8 +574,32 @@ python3 tools/osm_to_glb.py --pbf /content/malaysia-latest.osm.pbf \
 ទិន្នន័យ OSM ជារបស់ © OpenStreetMap contributors, ODbL 1.0។ ពេលផ្សាយ GLB
 សូមរក្សាបន្ទាត់ credit នេះ (វានៅក្នុង `asset.copyright` របស់ឯកសារ)។
 
-## ដើមឈើពី Sentinel-2 (ឥតគិតថ្លៃ)
+## រូបភាព → 3D GLB (upload រូប, Colab បន្ទាត់តែមួយ)
 
+បើក Colab ថ្មី (ជ្រើស GPU: Runtime → Change runtime type → T4 GPU) រួចដាក់ cell នេះ៖
+
+```python
+!curl -fsSL https://raw.githubusercontent.com/kitreaksa78-debug/PhnomPenhDrive/main/tools/colab-image3d.sh | sh
+```
+
+វាបើកប្រអប់ upload។ ជ្រើសរូបមួយ (JPG ឬ PNG)។ បន្ទាប់មកវាធ្វើ៖
+
+1. ដំឡើង TripoSR — model ឥតគិតថ្លៃ (MIT) ដែលបំប្លែងរូបមួយទៅ 3D។
+2. ទាញ weight ប្រហែល 1.7 GB (លើកដំបូងតែម្តង)។
+3. បំប្លែងរូបទៅ 3D (1–3 នាទីលើ GPU)។
+4. សរសេរ `/content/out/photo_3d.glb` និងបើក viewer។
+5. បង្ហាញ link `CLICK HERE TO SEE THE 3D MODEL: ...`។ ចុច link ដើម្បីមើល
+   ក្នុង browser និងចុច "Download GLB" យកឯកសារ។
+
+គ្មាន account, គ្មាន API key, គ្មានការបង់ប្រាក់។ គ្មាន limit ពី script។
+
+```bash
+!PP_IMAGES=3 curl -fsSL https://raw.githubusercontent.com/kitreaksa78-debug/PhnomPenhDrive/main/tools/colab-image3d.sh | sh
+!PP_IMAGE=/content/a.jpg curl -fsSL https://raw.githubusercontent.com/kitreaksa78-debug/PhnomPenhDrive/main/tools/colab-image3d.sh | sh
+!PP_MC_RES=192 PP_TEXTURE=1 curl -fsSL https://raw.githubusercontent.com/kitreaksa78-debug/PhnomPenhDrive/main/tools/colab-image3d.sh | sh
+```
+
+## ដើមឈើពី Sentinel-2 (ឥតគិតថ្លៃ)
 ហ្គេមដាក់ដើមឈើតាមកន្លែងដែលមានរុក្ខជាតិពិត។ ទិន្នន័យមកពី
 **Sentinel-2** (Copernicus/ESA) ដែលឥតគិតថ្លៃ និងឥតកំណត់។
 
