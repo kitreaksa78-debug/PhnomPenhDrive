@@ -545,6 +545,30 @@ Pipeline នេះធ្វើការទាំងអស់ក្នុង Cola
 ដំឡើង Android SDK + NDK → build APK → បង្កើត ZIP → ទាញយក។
 ឯកសារនៅ `/content/out/PhnomPenhDrive.apk` និង `PhnomPenhDrive_game.zip`។
 
+## ម៉ាឡេស៊ី → 3D GLB (Colab បន្ទាត់តែមួយ)
+
+បើក Colab ថ្មី រួចដាក់ cell នេះ៖
+
+```python
+!curl -fsSL https://raw.githubusercontent.com/kitreaksa78-debug/PhnomPenhDrive/main/tools/colab-glb.sh | sh
+```
+
+វាទាញ OSM ម៉ាឡេស៊ី (Geofabrik) → លើកអគារជា 3D តាមកម្ពស់ពិត → សរសេរ
+`/content/out/malaysia_3d.glb` → ទាញយកចូលកុំព្យូទ័រ។ តំបន់លំនាំដើមគឺ កូឡាឡាំពួរ។
+ប្តូរតំបន់ដោយ `PP_PLACE=penang|johor|malaysia` ឬ `PP_BBOX="south,west,north,east"`។
+
+ឯកសារ GLB បើកបានក្នុង Blender, Windows 3D Viewer, ឬ website ណាមួយដែលអាន glTF 2.0។
+អគារមានជញ្ជាំង និងដំបូលរាបស្មើ។ ពណ៌បែងចែកតាមប្រភេទអគារ។
+
+```bash
+python3 tools/osm_to_glb.py --pbf /content/malaysia-latest.osm.pbf \
+    --out /content/out/malaysia_3d.glb \
+    --south 3.05 --west 101.60 --north 3.24 --east 101.78
+```
+
+ទិន្នន័យ OSM ជារបស់ © OpenStreetMap contributors, ODbL 1.0។ ពេលផ្សាយ GLB
+សូមរក្សាបន្ទាត់ credit នេះ (វានៅក្នុង `asset.copyright` របស់ឯកសារ)។
+
 ## ដើមឈើពី Sentinel-2 (ឥតគិតថ្លៃ)
 
 ហ្គេមដាក់ដើមឈើតាមកន្លែងដែលមានរុក្ខជាតិពិត។ ទិន្នន័យមកពី
