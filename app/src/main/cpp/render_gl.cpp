@@ -1383,15 +1383,24 @@ bool Renderer::buildChunk(const MapData& map, int cx, int cz, Chunk* out) {
     pz.clear();
 
     float cxs = 0, czs = 0;
+    float bminX = 1e30f, bmaxX = -1e30f, bminZ = 1e30f, bmaxZ = -1e30f;
+    float polyArea2 = 0.0f;   // twice the footprint area, signed
     for (uint32_t k = 0; k < n; k++) {
       const RoadPt& p = map.buildPts[b.firstPt + k];
+      const RoadPt& q = map.buildPts[b.firstPt + (k + 1) % n];
       px.push_back(p.x);
       pz.push_back(p.z);
       cxs += p.x;
       czs += p.z;
+      bminX = std::min(bminX, p.x);
+      bmaxX = std::max(bmaxX, p.x);
+      bminZ = std::min(bminZ, p.z);
+      bmaxZ = std::max(bmaxZ, p.z);
+      polyArea2 += p.x * q.z - q.x * p.z;
     }
     cxs /= n;
     czs /= n;
+    polyArea2 = std::fabs(polyArea2);
 
     // Pick a facade module from the building's kind, height and a stable hash,
     // so a street mixes shophouses, apartments and office towers.
@@ -1418,6 +1427,19 @@ bool Renderer::buildChunk(const MapData& map, int cx, int cz, Chunk* out) {
     const float height = clampf(b.height, 3.0f, 132.0f);  // ទិន្នន័យ OSM ខ្លះខ្ពស់ខុស → ក្លាយជា "ភ្នំ" ក្នុងក្រុង
     const bool isTemple = b.kind == BLD_TEMPLE;
     const bool isShop = b.kind == BLD_SHOP || b.kind == BLD_MARKET;
+
+    // Most Phnom Penh buildings are low shophouses and houses with a pitched
+    // roof, not flat boxes. A low, roughly rectangular footprint gets a real
+    // hip roof with an overhang; towers keep the flat roof and its parapet.
+    const float bbX = bmaxX - bminX, bbZ = bmaxZ - bminZ;
+    const float bbArea = bbX * bbZ;
+    const float footArea = std::max(1.0f, polyArea2 * 0.5f);
+    // A flat roof is needed for a place where the player can walk on top and
+    // for markets and warehouses, which really do have flat roofs.
+    const bool pitched = !isTemple && b.kind != BLD_MARKET &&
+                         b.kind != BLD_INDUSTRIAL && b.kind != BLD_GOVERNMENT &&
+                         height <= 13.5f && bbX > 1.5f && bbZ > 1.5f &&
+                         bbArea < 1.7f * footArea;
 
     // Atlas is 8 columns x 2 rows: row 0 = facade modules, row 1 = materials.
     auto tileUV = [](int t, float* u0, float* v0, float* u1, float* v1) {
@@ -1556,17 +1578,91 @@ bool Renderer::buildChunk(const MapData& map, int cx, int cz, Chunk* out) {
         }
       }
 
-      // Roof parapet: a real lip around every roof.
-      const float ph = std::min(1.0f, std::max(0.45f, fh * 0.28f));
-      face(wx0, wz0, wx1, wz1, height, height + ph, nx, nz, 0.0f, kTrim, light * 0.95f);
-      ledge(wx0, wz0, wx1, wz1, height + ph, nx, nz, 0.26f, kTrim, lightTop);
-      ledge(wx0, wz0, wx1, wz1, height + ph, nx, nz, -0.26f, kTrim, lightTop);
+      // Roof parapet: a real lip around every flat roof.
+      if (!pitched) {
+        const float ph = std::min(1.0f, std::max(0.45f, fh * 0.28f));
+        face(wx0, wz0, wx1, wz1, height, height + ph, nx, nz, 0.0f, kTrim, light * 0.95f);
+        ledge(wx0, wz0, wx1, wz1, height + ph, nx, nz, 0.26f, kTrim, lightTop);
+        ledge(wx0, wz0, wx1, wz1, height + ph, nx, nz, -0.26f, kTrim, lightTop);
+      }
+    }
+
+    // Pitched roof over the whole footprint: two long slopes, two hip ends,
+    // an overhang past the walls and a deeper pitch on narrow houses.
+    if (pitched) {
+      const float ov = 0.55f;
+      const float rx0 = bminX - ov, rx1 = bmaxX + ov;
+      const float rz0 = bminZ - ov, rz1 = bmaxZ + ov;
+      const float rw = rx1 - rx0, rd = rz1 - rz0;
+      const float rise = clampf(std::min(rw, rd) * 0.30f, 0.9f, 3.8f);
+      const float ry = height + rise;
+      const bool ridgeX = rw >= rd;   // ridge runs along the longer side
+      float ax, az, bx, bz;           // the two ridge ends
+      if (ridgeX) {
+        const float inset = std::min(rd * 0.5f, rw * 0.45f);
+        ax = rx0 + inset; az = (rz0 + rz1) * 0.5f;
+        bx = rx1 - inset; bz = az;
+      } else {
+        const float inset = std::min(rw * 0.5f, rd * 0.45f);
+        ax = (rx0 + rx1) * 0.5f; az = rz0 + inset;
+        bx = ax; bz = rz1 - inset;
+      }
+      // Half the roofs are red clay tile, half are the corrugated metal that
+      // most Cambodian shophouses use.
+      const int roofTile = ((hh >> 21) & 1u) ? kMetal : kRoof;
+      float ru0, rv0, ru1, rv1;
+      tileUV(roofTile, &ru0, &rv0, &ru1, &rv1);
+      const float rl = (0.70f + 0.30f * std::max(0.0f, kSun.y)) * shadeBase;
+      // Roof colour: red clay tile, rusted sheet metal and blue-grey metal are
+      // the three roofs a Phnom Penh street really has.
+      float rr = 1.0f, rg = 1.0f, rb = 1.0f;
+      switch ((hh >> 13) % 5u) {
+        case 0: rr = 1.00f; rg = 0.52f; rb = 0.38f; break;   // terracotta
+        case 1: rr = 0.86f; rg = 0.36f; rb = 0.30f; break;   // dark clay tile
+        case 2: rr = 0.62f; rg = 0.40f; rb = 0.32f; break;   // rusted metal
+        case 3: rr = 0.55f; rg = 0.62f; rb = 0.72f; break;   // blue-grey metal
+        default: rr = 0.70f; rg = 0.69f; rb = 0.64f; break;  // weathered sheet
+      }
+      const float rcr = rl * rr, rcg = rl * rg, rcb = rl * rb;
+      auto roofQuad = [&](float ex0, float ez0, float gx0, float gz0,
+                          float ex1, float ez1, float gx1, float gz1) {
+        const float len = std::hypot(ex1 - ex0, ez1 - ez0);
+        const int segs = static_cast<int>(clampf(std::ceil(len / 4.0f), 1.0f, 12.0f));
+        for (int s = 0; s < segs; s++) {
+          const float t0 = static_cast<float>(s) / segs;
+          const float t1 = static_cast<float>(s + 1) / segs;
+          const float a0x = ex0 + (ex1 - ex0) * t0, a0z = ez0 + (ez1 - ez0) * t0;
+          const float a1x = ex0 + (ex1 - ex0) * t1, a1z = ez0 + (ez1 - ez0) * t1;
+          const float b0x = gx0 + (gx1 - gx0) * t0, b0z = gz0 + (gz1 - gz0) * t0;
+          const float b1x = gx0 + (gx1 - gx0) * t1, b1z = gz0 + (gz1 - gz0) * t1;
+          mesh.tri(a0x, height, a0z, ru0, rv0, a1x, height, a1z, ru1, rv0,
+                   b1x, ry, b1z, ru1, rv1, rcr, rcg, rcb);
+          mesh.tri(a0x, height, a0z, ru0, rv0, b1x, ry, b1z, ru1, rv1,
+                   b0x, ry, b0z, ru0, rv1, rcr, rcg, rcb);
+        }
+      };
+      auto roofTri = [&](float ex0, float ez0, float ex1, float ez1, float pxr,
+                         float pzr) {
+        mesh.tri(ex0, height, ez0, ru0, rv0, ex1, height, ez1, ru1, rv0, pxr, ry,
+                 pzr, (ru0 + ru1) * 0.5f, rv1, rcr, rcg, rcb);
+      };
+      if (ridgeX) {
+        roofQuad(rx0, rz1, ax, az, rx1, rz1, bx, bz);   // south slope
+        roofQuad(rx1, rz0, bx, bz, rx0, rz0, ax, az);   // north slope
+        roofTri(rx0, rz0, rx0, rz1, ax, az);            // west hip end
+        roofTri(rx1, rz1, rx1, rz0, bx, bz);            // east hip end
+      } else {
+        roofQuad(rx0, rz0, ax, az, rx0, rz1, bx, bz);   // west slope
+        roofQuad(rx1, rz1, bx, bz, rx1, rz0, ax, az);   // east slope
+        roofTri(rx0, rz0, rx1, rz0, ax, az);            // north hip end
+        roofTri(rx1, rz1, rx0, rz1, bx, bz);            // south hip end
+      }
     }
 
     // Roof deck.
     std::vector<int> tris;
     triangulate(px, pz, &tris);
-    if (!isTemple) {
+    if (!isTemple && !pitched) {
       float u0, v0, u1, v1;
       tileUV(kRoof, &u0, &v0, &u1, &v1);
       for (size_t t = 0; t + 2 < tris.size(); t += 3) {
@@ -1580,7 +1676,7 @@ bool Renderer::buildChunk(const MapData& map, int cx, int cz, Chunk* out) {
 
     // Roof clutter so the skyline is not perfectly flat.
     const uint32_t prop = (hh >> 7) & 3u;
-    if (!isTemple) {
+    if (!isTemple && !pitched) {
       if (prop == 0u && height > 9.0f) {
         const float r = 1.25f, th = 2.0f;
         const int sides = 8;
