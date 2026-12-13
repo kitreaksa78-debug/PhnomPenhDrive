@@ -21,16 +21,30 @@ python3 -m pip -q install osmium pillow numpy
 
 # ------------------------------------------------------------------- 2. OSM --
 echo "[2/6] OpenStreetMap extract -> map.ppmap"
-PBF=/content/cambodia-latest.osm.pbf
-if [ ! -s "$PBF" ]; then
-  wget -q --show-progress -O "$PBF" \
-    https://download.geofabrik.de/asia/cambodia-latest.osm.pbf
+# PP_LIVE=1 pulls the map as it is right now from the OSM editor endpoint, so
+# buildings drawn in iD today are in the APK. Otherwise the Geofabrik pbf is
+# used (one day old, faster to download for a big area).
+if [ "${PP_LIVE:-0}" = "1" ]; then
+  echo "  live mode: api.openstreetmap.org (current map data)"
+  python3 tools/fetch_live_area.py --out /content/live.osm \
+    --south 11.416 --west 104.776 --north 11.664 --east 105.044
+  python3 tools/import_map.py --pbf /content/live.osm \
+    --out app/src/main/assets/map.ppmap \
+    --preview /content/pp_map.png \
+    --south 11.416 --west 104.776 --north 11.664 --east 105.044 \
+    --min-area 20
+else
+  PBF=/content/cambodia-latest.osm.pbf
+  if [ ! -s "$PBF" ]; then
+    wget -q --show-progress -O "$PBF" \
+      https://download.geofabrik.de/asia/cambodia-latest.osm.pbf
+  fi
+  python3 tools/import_map.py --pbf "$PBF" \
+    --out app/src/main/assets/map.ppmap \
+    --preview /content/pp_map.png \
+    --south 11.416 --west 104.776 --north 11.664 --east 105.044 \
+    --min-area 20
 fi
-python3 tools/import_map.py --pbf "$PBF" \
-  --out app/src/main/assets/map.ppmap \
-  --preview /content/pp_map.png \
-  --south 11.416 --west 104.776 --north 11.664 --east 105.044 \
-  --min-area 20
 
 # ---------------------------------------------------------------- 3. models --
 echo "[3/6] CC0 PBR models (mint.gg + Poly Haven)"
