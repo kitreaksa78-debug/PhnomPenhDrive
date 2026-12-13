@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Full Colab pipeline, started by tools/colab-start.sh.
+#
+#   OSM (roads, buildings, bridges) -> map.ppmap
+#   CC0 PBR models (mint.gg + Poly Haven) -> cooked .ppmesh
+#   Android SDK + NDK -> build-apk.sh -> PhnomPenhDrive.apk
+#   ZIP of the source -> /content/out
+#
+# Map data: (c) OpenStreetMap contributors, ODbL 1.0.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+echo "project: $ROOT"
+
+# ---------------------------------------------------------------- 1. python --
+echo "[1/6] Python tools"
+python3 -m pip -q install --upgrade pip || true
+python3 -m pip -q install osmium pillow numpy
+
+# ------------------------------------------------------------------- 2. OSM --
+echo "[2/6] OpenStreetMap extract -> map.ppmap"
+PBF=/content/cambodia-latest.osm.pbf
+if [ ! -s "$PBF" ]; then
+  wget -q --show-progress -O "$PBF" \
+    https://download.geofabrik.de/asia/cambodia-latest.osm.pbf
+fi
+python3 tools/import_map.py --pbf "$PBF" \
+  --out app/src/main/assets/map.ppmap \
+  --preview /content/pp_map.png \
+  --south 11.416 --west 104.776 --north 11.664 --east 105.044 \
+  --min-area 20
+
+# ---------------------------------------------------------------- 3. models --
+echo "[3/6] CC0 PBR models (mint.gg + Poly Haven)"
+python3 tools/fetch_cc0_glb.py || echo "warning: CC0 fetch failed, using cache" >&2
+python3 tools/fetch_polyhaven.py || echo "warning: Poly Haven fetch failed, using cache" >&2
+python3 tools/build_glb_pack.py || echo "warning: cook failed, using committed models" >&2
+test -s app/src/main/assets/models/city/manifest.txt
+
+# ------------------------------------------------------------ 4. Android SDK --
+echo "[4/6] Android SDK + NDK"
+apt-get -qq install -y openjdk-17-jdk-headless unzip zip >/dev/null
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+export PATH="$JAVA_HOME/bin:$PATH"
+
+SDK=/content/android-sdk
+CLT="$SDK/cmdline-tools/latest/bin/sdkmanager"
+if [ ! -x "$CLT" ]; then
+  mkdir -p "$SDK/cmdline-tools"
+  wget -q -O /tmp/clt.zip \
+    https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+  unzip -q -o /tmp/clt.zip -d "$SDK/cmdline-tools"
+  if [ -d "$SDK/cmdline-tools/cmdline-tools" ]; then
+    mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
+  fi
+fi
+export ANDROID_SDK_ROOT="$SDK"
+export ANDROID_HOME="$SDK"
+yes | "$CLT" --sdk_root="$SDK" \
+  "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264" >/dev/null
+export ANDROID_NDK_HOME="$SDK/ndk/26.3.11579264"
+
+# -------------------------------------------------------------------- 5. APK --
+echo "[5/6] Build APK"
+bash build-apk.sh
+test -s build/PhnomPenhDrive.apk
+
+# --------------------------------------------------------- 6. zip + download --
+echo "[6/6] Package and download"
+OUT=/content/out
+mkdir -p "$OUT"
+cp build/PhnomPenhDrive.apk "$OUT/PhnomPenhDrive.apk"
+( cd /content && zip -q -r out/PhnomPenhDrive_game.zip PhnomPenhDrive \
+    -x "PhnomPenhDrive/assets_src/*" "PhnomPenhDrive/build/*" "PhnomPenhDrive/.git/*" )
+ls -lh "$OUT"
+
+python3 - <<'PY' || true
+try:
+    from google.colab import files
+    for p in ("/content/out/PhnomPenhDrive.apk",
+              "/content/out/PhnomPenhDrive_game.zip"):
+        files.download(p)
+except Exception as exc:
+    print("auto-download did not work, use the Colab file browser:", exc)
+PY
+
+echo "done: /content/out/PhnomPenhDrive.apk and /content/out/PhnomPenhDrive_game.zip"

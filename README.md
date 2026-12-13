@@ -498,3 +498,15 @@ Pipeline នេះធ្វើការទាំងអស់ក្នុង Cola
 
 ចំណាំ: មិនប្រើ Google Maps tile ទេ ព្រោះ Google ToS ហាមទាញ tile ធ្វើ game map។
 ផែនទីមកពី OSM (ODbL 1.0) ដែលជាផ្លូវត្រឹមត្រូវ។
+
+## បន្ទាត់តែមួយក្នុង Google Colab
+
+បើក Colab ថ្មី រួចដាក់ cell នេះ៖
+
+```python
+!curl -fsSL https://raw.githubusercontent.com/kitreaksa78-debug/PhnomPenhDrive/main/tools/colab-start.sh | sh
+```
+
+វាធ្វើដោយស្វ័យប្រវត្តិ៖ clone repo → ទាញ OSM → កាត់ភ្នំពេញ → ទាញ CC0 PBR →
+ដំឡើង Android SDK + NDK → build APK → បង្កើត ZIP → ទាញយក។
+ឯកសារនៅ `/content/out/PhnomPenhDrive.apk` និង `PhnomPenhDrive_game.zip`។
