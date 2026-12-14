@@ -105,10 +105,26 @@ import os
 port = int(os.environ["PP_PORT"])
 try:
     from google.colab import output
-    print("UPLOAD PAGE - open this on your phone:",
-          output.eval_js("google.colab.kernel.proxyPort(%d)" % port))
+    in_colab = True
 except Exception:
+    in_colab = False
+if not in_colab:
     print("UPLOAD PAGE:", "http://localhost:%d/" % port)
+else:
+    try:
+        print("UPLOAD PAGE - open this on your phone:",
+              output.eval_js("google.colab.kernel.proxyPort(%d)" % port))
+    except Exception:
+        # This shell runs as a child of the notebook, so it cannot ask the
+        # page for the real link. A notebook cell can.
+        print("UPLOAD PAGE is ready on port %d." % port)
+        print("One more step: open a NEW cell, paste this line, run it,")
+        print("then open the link it prints on your phone:")
+        print("")
+        print("  from google.colab import output; "
+              "print(output.eval_js('google.colab.kernel.proxyPort(%d)'))"
+              % port)
+        print("")
 PY
   WAIT="${PP_UPLOAD_WAIT:-600}"
   echo "waiting for your photo (up to ${WAIT}s) ..."
