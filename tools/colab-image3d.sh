@@ -25,6 +25,8 @@
 #   PP_NO_RMBG=1              # photo already has a plain background
 #   PP_NO_SERVE=1             # no viewer, download only
 #   PP_TRY_MCUBES=1           # try to build torchmcubes (slow, can hang)
+#   PP_UPLOAD_PORT=8124       # port of the photo upload page
+#   PP_UPLOAD_WAIT=600        # seconds to wait for the upload
 set -eu
 
 REPO="${PP_REPO:-https://github.com/kitreaksa78-debug/PhnomPenhDrive.git}"
@@ -81,6 +83,50 @@ PY
 echo "[4/5] your photo"
 mkdir -p "$OUT"
 IMG_LIST="$OUT/photos.txt"
+UPLOAD_DIR="$OUT/upload"
+mkdir -p "$UPLOAD_DIR"
+# The Colab upload box does not work in the mobile app, so we serve a small
+# upload page and print its link. Open the link on the phone, pick a photo,
+# and the job goes on by itself.
+if [ -z "${PP_IMAGE:-}" ] && ! ls /content/*.jpg /content/*.jpeg \
+     /content/*.png /content/*.webp >/dev/null 2>&1; then
+  if [ -n "${PP_UPLOAD_PORT:-}" ]; then
+    UP_PORT="$PP_UPLOAD_PORT"
+  else
+    # a free port, so the page never fights with something else
+    UP_PORT=$(python3 -c "import socket;s=socket.socket();\
+s.bind(('',0));print(s.getsockname()[1]);s.close()")
+  fi
+  ( setsid python3 "$DST/tools/colab_photo_server.py" --dir "$UPLOAD_DIR" \
+      --port "$UP_PORT" >"$OUT/upload.log" 2>&1 & )
+  sleep 2
+  PP_PORT="$UP_PORT" python3 - <<'PY' || true
+import os
+port = int(os.environ["PP_PORT"])
+try:
+    from google.colab import output
+    print("UPLOAD PAGE - open this on your phone:",
+          output.eval_js("google.colab.kernel.proxyPort(%d)" % port))
+except Exception:
+    print("UPLOAD PAGE:", "http://localhost:%d/" % port)
+PY
+  WAIT="${PP_UPLOAD_WAIT:-600}"
+  echo "waiting for your photo (up to ${WAIT}s) ..."
+  i=0
+  while [ "$i" -lt "$WAIT" ]; do
+    for f in "$UPLOAD_DIR"/photo.*; do
+      [ -f "$f" ] && PP_IMAGE="$f" && break
+    done
+    [ -n "${PP_IMAGE:-}" ] && break
+    sleep 2
+    i=$((i + 2))
+  done
+  if [ -z "${PP_IMAGE:-}" ]; then
+    echo "no photo after ${WAIT}s, stop" >&2
+    exit 1
+  fi
+  export PP_IMAGE
+fi
 python3 "$DST/tools/colab_pick_image.py" "$IMG_LIST"
 set --
 while IFS= read -r line; do
@@ -147,8 +193,10 @@ if [ -f "$DST/tools/glb_viewer.html" ]; then
           >/dev/null 2>&1 & ) || true
     fi
     sleep 2
+  else
+    echo "viewer skipped (PP_NO_SERVE=1), the file is $GLB"
   fi
-  PP_PORT="$PORT" python3 - <<'PY' || true
+  [ "${PP_NO_SERVE:-0}" = "1" ] || PP_PORT="$PORT" python3 - <<'PY' || true
 import os
 port = int(os.environ["PP_PORT"])
 try:
