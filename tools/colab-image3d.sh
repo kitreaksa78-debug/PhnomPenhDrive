@@ -21,6 +21,7 @@
 #   PP_MC_RES=256             # mesh detail (lower = faster, rougher)
 #   PP_FG_RATIO=0.85          # how much of the photo the object fills
 #   PP_SIZE=1.0               # longest side of the model in metres (0 = keep)
+#   PP_UP=z                   # up axis of the TripoSR mesh (z = default, y = keep)
 #   PP_NO_RMBG=1              # photo already has a plain background
 #   PP_NO_SERVE=1             # no viewer, download only
 set -eu
@@ -126,9 +127,10 @@ PY
   fi
 fi
 
-# Put the model on the ground, centre it, scale it. Ready for a game.
+# TripoSR writes the model Z-up, so it would lie on its back in a game. This
+# stands it up (--up z), puts it on the ground, centres it and scales it.
 python3 "$DST/tools/glb_for_game.py" "$SRC" "$GLB" \
-  --size "${PP_SIZE:-1.0}"
+  --size "${PP_SIZE:-1.0}" --up "${PP_UP:-z}"
 ls -lh "$GLB"
 
 if [ -f "$DST/tools/glb_viewer.html" ]; then

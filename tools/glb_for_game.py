@@ -2,6 +2,8 @@
 """Make a GLB from TripoSR ready to drop into a game engine.
 
 What it does:
+  * turns a Z-up model (TripoSR writes Z-up) so that up is +Y, the way game
+    engines expect -- without this the model lies on its back in the game;
   * puts the model on the ground: bottom at y = 0, centre of the footprint at
     x = 0 and z = 0 (so it does not float or sit off to one side);
   * scales it to a real size you pick (default 1 metre on the longest side);
@@ -9,7 +11,7 @@ What it does:
   * writes one clean .glb file.
 
 Usage:
-  python3 glb_for_game.py in.glb out.glb --size 1.0
+  python3 glb_for_game.py in.glb out.glb --size 1.0 [--up z|y]
 """
 
 import argparse
@@ -36,6 +38,8 @@ def main():
     ap.add_argument("dst")
     ap.add_argument("--size", type=float, default=1.0,
                     help="length of the longest side in metres (0 = no scaling)")
+    ap.add_argument("--up", choices=["z", "y"], default="z",
+                    help="up axis of the input model (TripoSR: z, most GLB: y)")
     args = ap.parse_args()
 
     if not os.path.isfile(args.src):
@@ -46,6 +50,12 @@ def main():
     if not geoms:
         print("no mesh inside %s" % args.src, file=sys.stderr)
         return 1
+
+    if args.up == "z":
+        # Z-up -> Y-up: turn -90 degrees around X (and keep the winding right)
+        rot = trimesh.transformations.rotation_matrix(-np.pi / 2.0, [1, 0, 0])
+        for g in geoms:
+            g.apply_transform(rot)
 
     lo = np.array([np.inf, np.inf, np.inf])
     hi = np.array([-np.inf, -np.inf, -np.inf])
@@ -92,6 +102,7 @@ def main():
     print("  size %.3f x %.3f x %.3f m" % tuple(hi - lo))
     print("  bottom at y = %.3f, centre at x = %.3f, z = %.3f"
           % (lo[1], (lo[0] + hi[0]) / 2.0, (lo[2] + hi[2]) / 2.0))
+    print("  up axis: y (%s input turned upright)" % args.up)
     return 0
 
 
