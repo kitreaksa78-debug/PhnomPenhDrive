@@ -587,9 +587,12 @@ python3 tools/osm_to_glb.py --pbf /content/malaysia-latest.osm.pbf \
 1. ដំឡើង TripoSR — model ឥតគិតថ្លៃ (MIT) ដែលបំប្លែងរូបមួយទៅ 3D។
 2. ទាញ weight ប្រហែល 1.7 GB (លើកដំបូងតែម្តង)។
 3. បំប្លែងរូបទៅ 3D (1–3 នាទីលើ GPU)។
-4. សរសេរ `/content/out/photo_3d.glb` និងបើក viewer។
-5. បង្ហាញ link `CLICK HERE TO SEE THE 3D MODEL: ...`។ ចុច link ដើម្បីមើល
-   ក្នុង browser និងចុច "Download GLB" យកឯកសារ។
+4. បិទភ្ជាប់ texture (2048 px) ដាក់លើម៉ូដែល។
+5. តម្រង់ម៉ូដែលសម្រាប់ហ្គេម៖ បាតជើងនៅ y = 0, កណ្តាលនៅ x = 0, z = 0,
+   ទំហំ 1 ម៉ែត្រ (កែដោយ `PP_SIZE`)។
+6. សរសេរ `/content/out/photo_3d.glb` និងបើក viewer។
+7. បង្ហាញ link `CLICK HERE TO SEE THE 3D MODEL: ...`។ ចុច link ដើម្បីមើល
+   ក្នុង browser និងចុច "Download GLB" យកឯកសារ (ឯកសារក៏ចុះមកស្វ័យប្រវត្តិដែរ)។
 
 គ្មាន account, គ្មាន API key, គ្មានការបង់ប្រាក់។ គ្មាន limit ពី script។
 
@@ -600,8 +603,14 @@ script ប្រើ CPU ដែលយូរជាង (ប្រហែល ១០ �
 ```bash
 !PP_IMAGES=3 curl -fsSL https://raw.githubusercontent.com/kitreaksa78-debug/PhnomPenhDrive/main/tools/colab-image3d.sh | sh
 !PP_IMAGE=/content/a.jpg curl -fsSL https://raw.githubusercontent.com/kitreaksa78-debug/PhnomPenhDrive/main/tools/colab-image3d.sh | sh
-!PP_MC_RES=192 PP_TEXTURE=1 curl -fsSL https://raw.githubusercontent.com/kitreaksa78-debug/PhnomPenhDrive/main/tools/colab-image3d.sh | sh
+!PP_MC_RES=320 PP_TEX_RES=4096 curl -fsSL https://raw.githubusercontent.com/kitreaksa78-debug/PhnomPenhDrive/main/tools/colab-image3d.sh | sh
+!PP_SIZE=2.0 curl -fsSL https://raw.githubusercontent.com/kitreaksa78-debug/PhnomPenhDrive/main/tools/colab-image3d.sh | sh
 ```
+
+ដើម្បីឲ្យដូចរូបដើមជាងនេះ៖ ប្រើរូបដែលមានវត្ថុតែមួយ ថតពីចំហៀងត្រង់ៗ
+background សាមញ្ញ។ ដាក់ `PP_MC_RES=320` និង `PP_TEX_RES=4096` បើ GPU នៅទំនេរ។
+ម៉ូដែលមកពីរូបមួយសន្លឹក មិនអាចដូចរូបដើម 100% បានទេ — ផ្នែកខាងក្រោយ
+ដែលរូបមើលមិនឃើញ គឺ TripoSR គូរបន្ថែម។
 
 ## ដើមឈើពី Sentinel-2 (ឥតគិតថ្លៃ)
 ហ្គេមដាក់ដើមឈើតាមកន្លែងដែលមានរុក្ខជាតិពិត។ ទិន្នន័យមកពី

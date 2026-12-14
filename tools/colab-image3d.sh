@@ -16,8 +16,11 @@
 #   PP_IMAGE=/content/a.jpg   # use this photo, skip the upload box
 #   PP_IMAGES=2               # number of upload boxes
 #   PP_PORT=8000              # viewer port
-#   PP_TEXTURE=1              # bake a texture atlas instead of vertex colours
+#   PP_TEXTURE=0              # vertex colours instead of a texture atlas
+#   PP_TEX_RES=2048           # texture atlas size in pixels
 #   PP_MC_RES=256             # mesh detail (lower = faster, rougher)
+#   PP_FG_RATIO=0.85          # how much of the photo the object fills
+#   PP_SIZE=1.0               # longest side of the model in metres (0 = keep)
 #   PP_NO_RMBG=1              # photo already has a plain background
 #   PP_NO_SERVE=1             # no viewer, download only
 set -eu
@@ -85,20 +88,47 @@ while [ "$i" -lt "$#" ]; do
   mkdir -p "$OUT/tsr/$i"
   i=$((i + 1))
 done
-EXTRA=""
-if [ "${PP_TEXTURE:-0}" = "1" ]; then
-  EXTRA="--bake-texture"
+# A baked texture atlas is what game engines load without extra shaders, so
+# it is on by default. PP_TEXTURE=0 keeps vertex colours instead.
+# TripoSR's own .glb writer produces a broken file when it bakes a texture
+# (it writes OBJ text with a .glb name), so we ask for OBJ and build the GLB
+# here: mesh.obj + texture.png -> one .glb.
+EXTRA="--bake-texture --texture-resolution ${PP_TEX_RES:-2048}"
+FMT=obj
+if [ "${PP_TEXTURE:-1}" = "0" ]; then
+  EXTRA=""
+  FMT=glb
 fi
 if [ "${PP_NO_RMBG:-0}" = "1" ]; then
   EXTRA="$EXTRA --no-remove-bg"
 fi
 ( cd "$TSR" && python3 run.py "$@" \
     --output-dir "$OUT/tsr" \
-    --model-save-format glb \
+    --model-save-format "$FMT" \
     --mc-resolution "${PP_MC_RES:-256}" \
+    --foreground-ratio "${PP_FG_RATIO:-0.85}" \
     --device "${PP_DEVICE:-cuda:0}" $EXTRA )
 
-cp "$OUT/tsr/0/mesh.glb" "$GLB"
+SRC="$OUT/tsr/0/mesh.$FMT"
+if [ "$FMT" = "obj" ]; then
+  if python3 "$DST/tools/mesh_to_glb.py" "$SRC" "$OUT/tsr/0/texture.png" \
+       "$OUT/mesh_textured.glb"; then
+    SRC="$OUT/mesh_textured.glb"
+  else
+    echo "texture pack failed, falling back to a plain mesh"
+    python3 - "$SRC" "$OUT/mesh_plain.glb" <<'PY'
+import sys, trimesh
+mesh = trimesh.load(sys.argv[1], force="mesh", process=False)
+mesh.export(sys.argv[2])
+print("wrote", sys.argv[2])
+PY
+    SRC="$OUT/mesh_plain.glb"
+  fi
+fi
+
+# Put the model on the ground, centre it, scale it. Ready for a game.
+python3 "$DST/tools/glb_for_game.py" "$SRC" "$GLB" \
+  --size "${PP_SIZE:-1.0}"
 ls -lh "$GLB"
 
 if [ -f "$DST/tools/glb_viewer.html" ]; then
