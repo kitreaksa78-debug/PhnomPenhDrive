@@ -24,6 +24,7 @@
 #   PP_UP=z                   # up axis of the TripoSR mesh (z = default, y = keep)
 #   PP_NO_RMBG=1              # photo already has a plain background
 #   PP_NO_SERVE=1             # no viewer, download only
+#   PP_TRY_MCUBES=1           # try to build torchmcubes (slow, can hang)
 set -eu
 
 REPO="${PP_REPO:-https://github.com/kitreaksa78-debug/PhnomPenhDrive.git}"
@@ -48,22 +49,26 @@ else
 fi
 python3 -m pip -q install --upgrade pip || true
 python3 -m pip -q install omegaconf einops trimesh "imageio[ffmpeg]" \
-  rembg onnxruntime huggingface_hub xatlas ninja scikit-image moderngl \
-  scikit-build-core pybind11 cmake || true
+  rembg onnxruntime huggingface_hub xatlas scikit-image moderngl || true
 # TripoSR weights are saved with transformers 4.35 layer names; newer
 # versions rename the vision layers and the weights will not load.
 python3 -m pip -q install "transformers==4.35.0" \
   || python3 -m pip -q install transformers || true
-# torchmcubes must see the installed torch, so build it without isolation.
-python3 -m pip -q install --no-build-isolation \
-  "git+https://github.com/tatsy/torchmcubes.git" \
-  || echo "torchmcubes did not build, the slow fallback will be used"
+# TripoSR wants torchmcubes for mesh extraction. Building it with pip can take
+# many minutes and sometimes hangs, so by default we skip the build and use the
+# bundled scikit-image marching cubes (same result, a little slower).
+# PP_TRY_MCUBES=1 tries the build with a time limit.
+if [ "${PP_TRY_MCUBES:-0}" = "1" ]; then
+  timeout 240 python3 -m pip -q install --no-build-isolation \
+    "git+https://github.com/tatsy/torchmcubes.git" \
+    || echo "torchmcubes did not build, the bundled fallback will be used"
+fi
 if ! python3 -c "import torchmcubes" >/dev/null 2>&1; then
   mkdir -p "$OUT/mcfb"
   cp "$DST/tools/torchmcubes_fallback.py" "$OUT/mcfb/torchmcubes.py"
   PYTHONPATH="$OUT/mcfb${PYTHONPATH:+:$PYTHONPATH}"
   export PYTHONPATH
-  echo "using the slow scikit-image marching cubes"
+  echo "using the bundled scikit-image marching cubes"
 fi
 
 echo "[3/5] model weights (free download, about 1.7 GB the first time)"
