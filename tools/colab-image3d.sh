@@ -36,6 +36,81 @@ OUT="${PP_OUT:-/content/out}"
 PORT="${PP_PORT:-8000}"
 GLB="$OUT/photo_3d.glb"
 
+# start_tunnel PORT LOGPREFIX -> prints a public https link for a local port.
+# Tries free tunnels with no account and no key, in order: pinggy (ssh on
+# port 443, fast), localhost.run (ssh), Cloudflare quick tunnel. Prints
+# nothing if all fail, so the caller can show another link or a hint.
+start_tunnel() {
+  _port="$1"
+  _base="$2"
+  pkill -f "a.pinggy.io" >/dev/null 2>&1 || true
+  pkill -f "nokey@localhost.run" >/dev/null 2>&1 || true
+  pkill -f "$OUT/cloudflared" >/dev/null 2>&1 || true
+  if command -v ssh >/dev/null 2>&1; then
+    # 1) pinggy: ssh over port 443. A phone browser first shows a Caution page
+    #    with an "Enter site" button (one tap), then the real page.
+    _log="${_base}_pg.log"
+    : >"$_log"
+    ( setsid ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
+        -o ExitOnForwardFailure=yes -p 443 -R0:"127.0.0.1:$_port" \
+        a.pinggy.io >>"$_log" 2>&1 & )
+    _i=0
+    while [ "$_i" -lt 20 ]; do
+      _url=$(grep -Eo 'https://[a-zA-Z0-9.-]+\.(pinggy-free\.link|pinggy\.net|pinggy\.link)' \
+        "$_log" | grep -v dashboard | head -n1)
+      if [ -n "$_url" ]; then
+        printf '%s\n' "$_url"
+        return 0
+      fi
+      sleep 1
+      _i=$((_i + 1))
+    done
+    # 2) localhost.run: free ssh tunnel, the link appears in the log.
+    _log="${_base}_ssh.log"
+    : >"$_log"
+    ( setsid ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
+        -o ExitOnForwardFailure=yes -o LogLevel=ERROR \
+        -R "80:127.0.0.1:$_port" nokey@localhost.run >>"$_log" 2>&1 & )
+    _i=0
+    while [ "$_i" -lt 25 ]; do
+      _url=$(sed -n 's/.*\(https:\/\/[a-z0-9][a-z0-9.-]*\.\(lhr\.life\|localhost\.run\)\).*/\1/p' \
+        "$_log" | grep -v '^https://admin\.' | head -n1)
+      if [ -n "$_url" ]; then
+        printf '%s\n' "$_url"
+        return 0
+      fi
+      sleep 1
+      _i=$((_i + 1))
+    done
+  fi
+  # 3) Cloudflare quick tunnel.
+  if [ ! -x "$OUT/cloudflared" ]; then
+    curl -fsSL -o "$OUT/cloudflared" \
+      https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
+      >/dev/null 2>&1 || true
+    chmod +x "$OUT/cloudflared" 2>/dev/null || true
+  fi
+  [ -x "$OUT/cloudflared" ] || return 0
+  _log="${_base}_cf.log"
+  : >"$_log"
+  ( setsid "$OUT/cloudflared" tunnel --no-autoupdate \
+      --url "http://127.0.0.1:$_port" >>"$_log" 2>&1 & )
+  _i=0
+  while [ "$_i" -lt 30 ]; do
+    _url=$(sed -n 's/.*\(https:\/\/[a-z0-9-]*\.trycloudflare\.com\).*/\1/p' \
+      "$_log" | head -n1)
+    if [ -n "$_url" ]; then
+      printf '%s\n' "$_url"
+      return 0
+    fi
+    sleep 1
+    _i=$((_i + 1))
+  done
+  return 0
+}
+
 echo "[1/5] project"
 if [ -d "$DST/.git" ]; then
   git -C "$DST" pull --ff-only || true
@@ -100,7 +175,15 @@ s.bind(('',0));print(s.getsockname()[1]);s.close()")
   ( setsid python3 "$DST/tools/colab_photo_server.py" --dir "$UPLOAD_DIR" \
       --port "$UP_PORT" >"$OUT/upload.log" 2>&1 & )
   sleep 2
-  PP_PORT="$UP_PORT" python3 - <<'PY' || true
+  UP_LINK=$(start_tunnel "$UP_PORT" "$OUT/tunnel_upload")
+  if [ -n "$UP_LINK" ]; then
+    echo ""
+    echo "OPEN THIS LINK ON YOUR PHONE TO UPLOAD YOUR PHOTO:"
+    echo "  $UP_LINK"
+    echo "(if a Caution page shows up, tap the blue Enter site button)"
+    echo ""
+  else
+    PP_PORT="$UP_PORT" python3 - <<'PY' || true
 import os
 port = int(os.environ["PP_PORT"])
 try:
@@ -117,7 +200,8 @@ else:
     except Exception:
         # This shell runs as a child of the notebook, so it cannot ask the
         # page for the real link. A notebook cell can.
-        print("UPLOAD PAGE is ready on port %d." % port)
+        print("no public link (tunnel failed), UPLOAD PAGE is on port %d"
+              % port)
         print("One more step: open a NEW cell, paste this line, run it,")
         print("then open the link it prints on your phone:")
         print("")
@@ -126,6 +210,7 @@ else:
               % port)
         print("")
 PY
+  fi
   WAIT="${PP_UPLOAD_WAIT:-600}"
   echo "waiting for your photo (up to ${WAIT}s) ..."
   i=0
@@ -212,7 +297,14 @@ if [ -f "$DST/tools/glb_viewer.html" ]; then
   else
     echo "viewer skipped (PP_NO_SERVE=1), the file is $GLB"
   fi
-  [ "${PP_NO_SERVE:-0}" = "1" ] || PP_PORT="$PORT" python3 - <<'PY' || true
+  if [ "${PP_NO_SERVE:-0}" != "1" ]; then
+    VIEW_LINK=$(start_tunnel "$PORT" "$OUT/tunnel_view")
+    if [ -n "$VIEW_LINK" ]; then
+      echo ""
+      echo "CLICK HERE TO SEE THE 3D MODEL: $VIEW_LINK"
+      echo ""
+    else
+      PP_PORT="$PORT" python3 - <<'PY' || true
 import os
 port = int(os.environ["PP_PORT"])
 try:
@@ -224,6 +316,8 @@ print("")
 print("CLICK HERE TO SEE THE 3D MODEL:", url)
 print("")
 PY
+    fi
+  fi
 else
   echo "viewer page not in the repo yet, skip the web viewer"
 fi
